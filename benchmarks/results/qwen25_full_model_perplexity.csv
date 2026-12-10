@@ -1,0 +1,8 @@
+model,method,bpw,tokens,nll,perplexity,non_finite
+Qwen2.5-0.5B-Instruct,FP32_Ref,32,2252,3.03997,20.9046,0
+Qwen2.5-0.5B-Instruct,E8_4.625bpw,4.625,2252,3.28999,26.8425,0
+Qwen2.5-0.5B-Instruct,Q4_0_4.50bpw,4.5,2252,3.24637,25.697,0
+Qwen2.5-0.5B-Instruct,E8_3.625bpw,3.625,2252,4.49887,89.9159,0
+Qwen2.5-0.5B-Instruct,Q3_0_3.50bpw,3.5,2252,4.8521,128.008,0
+Qwen2.5-0.5B-Instruct,E8_2.625bpw,2.625,2252,15.7233,6.7379e+06,0
+Qwen2.5-0.5B-Instruct,Q2_0_2.50bpw,2.5,2252,14.9916,3.24171e+06,0

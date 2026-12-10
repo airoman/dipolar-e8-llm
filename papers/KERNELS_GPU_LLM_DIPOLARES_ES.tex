@@ -1,0 +1,53 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{amsmath,amssymb,amsthm,booktabs,hyperref,geometry}
+\geometry{margin=2.2cm}
+
+\title{Cuantizaci\'on Densa en Ret\'iculo $E_8$ Sin Tablas (2.625--4.625\,bpw) y Kernels Transformer Cero-\texttt{NaN} en Vulkan 1.4 y Apple Metal: Inferencia End-to-End y 31 Declaraciones en Lean 4}
+\author{Mariano Mart\'in Ram\'irez Tamayo (\texttt{airoman})\\
+Investigador Independiente (Estudios de Ingenier\'ia en Computaci\'on, UAM Azcapotzalco, M\'exico)\\
+ORCID: \href{https://orcid.org/0009-0005-6194-1845}{0009-0005-6194-1845}}
+\date{Diciembre 2026 (v1.0.0)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Presentamos una pila abierta y portable de cuantizaci\'on e inferencia para LLMs basada en el ret\'iculo $E_8$ sin tablas de b\'usqueda (\texttt{0 B LUT}) para Vulkan 1.4, Apple Silicon Metal, CUDA/C++20 y WebGPU, respaldada por \textbf{31 declaraciones verificadas a m\'aquina en Lean 4 (\texttt{30 teoremas + 1 lema}, \texttt{v4.36.0}, \texttt{0 sorry})} (incluyendo 10 certificados SAT/LRAT \texttt{bv\_decide} sobre la especificaci\'on ejecutable del formato) y validaci\'on dorada determinista (\texttt{verify\_lean\_shader\_golden.py}). Mediante superbloques SoA de 64 pesos (\texttt{2xFP16} escalas compartidas + m\'ascara de coset de 8 bits + pesos densos de 4/3/2 bits), logramos compresi\'on f\'isica real en VRAM de \textbf{4.625\,bpw} ($6.9\times$), \textbf{3.625\,bpw} ($8.8\times$) y \textbf{2.625\,bpw} ($12.2\times$) con \texttt{0 NaN}. En pruebas aisladas, el decodificador $O(8)$ de Conway--Sloane logra $13.941\times$ en RTX 5060 Ti frente a un \textbf{escaneo bruto de 240 ra\'ices}. Sobre capas reales \texttt{Q8\_0} de \texttt{Gemma-4-26B-A4B-it}, nuestro kernel Vulkan 1.4 alcanza \textbf{1,256\,GB/s} efectivos en RTX 5060 Ti y \textbf{90.0\,GB/s} en AMD Radeon iGPU integrada, reduciendo el error L2 entre $-8.0\%$ y $-15.6\%$ y la divergencia KL de Softmax hasta $-57.1\%$ frente a \texttt{Q4\_0-style/Q3\_0-style/Q2\_0-style}. En una cascada de 30 capas reales (\texttt{blk.0}--\texttt{blk.29}, 178.4M pesos), $E_8$ \texttt{2.625\,bpw} reduce la KL media en $-24.9\%$ y la KL acumulada final en $-20.6\%$ frente a \texttt{Q2\_0}. Finalmente, un motor end-to-end en Vulkan 1.4 ejecuta chat en vivo de \texttt{Qwen2.5-0.5B-Instruct} (24 capas) a \textbf{21.25\,tok/s} en una AMD iGPU de 2 CUs (\texttt{197.29\,MB} VRAM, prompt 37 tokens, decode greedy 47 tokens; \textbf{34.19\,tok/s} en RTX 5060 Ti). Sobre un corpus enciclop\'edico de 2,252 tokens (\texttt{eval\_corpus\_2k.txt}), \texttt{E8 3.625\,bpw} reduce la perplejidad de modelo completo en \textbf{-29.8\%} frente a \texttt{Q3\_0} (\texttt{89.92} vs.\ \texttt{128.01}; \texttt{FP32 = 20.91}), mientras \texttt{E8 4.625\,bpw} (\texttt{26.84}) queda detr\'as de \texttt{Q4\_0} (\texttt{25.70}) sin \texttt{FWHT-8}.
+\end{abstract}
+
+\section{Verificaci\'on Formal en Lean 4 (31 Declaraciones: 30 Teoremas + 1 Lema, \texttt{0 sorry})}
+Las 31 declaraciones se verifican en Lean 4 (\texttt{v4.36.0}) en tres m\'odulos usando solo axiomas est\'andar (certificando la especificaci\'on ejecutable del formato, no refinamiento de compilador SPIR-V, enlazada mediante \texttt{verify\_lean\_shader\_golden.py}):
+\begin{enumerate}
+\item \texttt{NormalizationAndE8Invariants.lean} (8 teoremas + 1 lema \texttt{int\_sq\_sub\_even}): Cota global exacta $0 \le \frac{\sqrt{\mathrm{ms}}}{\mathrm{ms}+\varepsilon^2} \le \frac{1}{2\varepsilon}$ con testigo en $\mathrm{ms}=\varepsilon^2$, \texttt{dipolarAdamWStep} acotado, paridad de $D_8$/$E_8$ y capa m\'inima $\ge 2$.
+\item \texttt{TransformerRoPEAndSoftmaxInvariants.lean} (7 teoremas): Isometr\'ia exacta de RoPE 2D, RoPE racional de Cayley sin trigonometr\'ia, conservaci\'on ortogonal FWHT-2/4, invarianza de Softmax y \texttt{HasDerivAt} anal\'itica de \texttt{dipolarRMSNorm}.
+\item \texttt{E8PackingAndBitInvariants.lean} (15 teoremas): Desigualdad de radio de recubrimiento $1 < 8(1/2)^2$, biyecci\'on coset-signo, \textbf{10 pruebas SAT/LRAT \texttt{bv\_decide}} (empaquetado exacto $8\times4$, $8\times3$, $8\times2$, palabra densa $16\times2$-bit, byte de coset, \textbf{carriles 3-bit que cruzan frontera de palabra \texttt{w10}/\texttt{w21}}, aislamiento de carril, paridad, indexaci\'on Llama-3 y KV-cache), monoton\'ia de perplejidad y cota de VRAM ($<1/12$ de FP32 a \texttt{2.625\,bpw}).
+\end{enumerate}
+
+\section{Resultados Multi-GPU, Chat en Vivo y Metal Nativo (Mac Mini)}
+\begin{itemize}
+\item \textbf{Cascada de 30 capas reales (\texttt{Gemma-4-26B}, 178.4M pesos):} $E_8$ \texttt{2.625\,bpw} reduce la KL media en $-24.9\%$ y la deriva acumulada en $-20.6\%$ (\texttt{CosSim 0.7705} vs.\ \texttt{0.7039} de \texttt{Q2\_0}).
+\item \textbf{Chat en vivo Vulkan 1.4 (\texttt{Qwen2.5-0.5B-Instruct}, 24 capas):} \textbf{21.25\,tok/s} en \texttt{4.625\,bpw} (\texttt{197.29\,MB} VRAM) y \textbf{16.32\,tok/s} en \texttt{3.625\,bpw} (\texttt{154.63\,MB} VRAM) en AMD Radeon iGPU integrada (\texttt{0 NaN}); \textbf{34.19\,tok/s} en RTX 5060 Ti.
+\item \textbf{Perplejidad exacta (24 capas, 2,252 tokens enciclop\'edicos):} \texttt{FP32 = 20.91}; \texttt{E8 3.625\,bpw = 89.92} supera a \texttt{Q3\_0 = 128.01} (\textbf{-29.8\%}); \texttt{E8 4.625\,bpw = 26.84} vs.\ \texttt{Q4\_0 = 25.70}. En 2-bit puro sin rotaci\'on \texttt{FWHT-8}, ambos colapsan en modelos diminutos \texttt{0.5B} (objetivo para \texttt{v1.1.0}).
+\item \textbf{Apple Silicon Metal nativo:} \texttt{shaders/dipolar\_e8\_dense\_gemv.metal} y \texttt{engine/bench\_metal\_macmini.mm} ejecutan GEMV denso $E_8$ con \texttt{simd\_sum} directo en Mac Mini M1--M4 sin MoltenVK.
+\end{itemize}
+
+\begin{thebibliography}{14}
+\bibitem{conway1982} J. H. Conway y N. J. A. Sloane, ``Fast Quantizing and Decoding Algorithms for Lattice Quantizers and Codes,'' \emph{IEEE Trans.\ Inf.\ Theory}, 28(2), pp. 227--232, 1982, DOI: \texttt{10.1109/TIT.1982.1056484}.
+\bibitem{conway1999} J. H. Conway y N. J. A. Sloane, \emph{Sphere Packings, Lattices and Groups}, 3.\textsuperscript{a} ed., Springer-Verlag, 1999.
+\bibitem{viazovska2017} M. S. Viazovska, ``The sphere packing problem in dimension 8,'' \emph{Annals of Mathematics}, 185(3), pp. 991--1015, 2017, DOI: \texttt{10.4007/annals.2017.185.3.7}.
+\bibitem{zhang2019} B. Zhang y R. Sennrich, ``Root Mean Square Layer Normalization,'' \emph{NeurIPS}, 2019, arXiv:1910.07467.
+\bibitem{loshchilov2019} I. Loshchilov y F. Hutter, ``Decoupled Weight Decay Regularization,'' \emph{ICLR}, 2019, arXiv:1711.05101.
+\bibitem{su2024} J. Su, M. Ahmed, Y. Lu, S. Pan, W. Bo y Y. Liu, ``RoFormer: Enhanced Transformer with Rotary Position Embedding,'' \emph{Neurocomputing}, 568, 127063, 2024, DOI: \texttt{10.1016/j.neucom.2023.127063}.
+\bibitem{dao2022} T. Dao, D. Y. Fu, S. Ermon, A. Rudra y C. R\'e, ``FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness,'' \emph{NeurIPS}, 2022, arXiv:2205.14135.
+\bibitem{frantar2023} E. Frantar, S. Ashkboos, T. Hoefler y D. Alistarh, ``GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers,'' \emph{ICLR}, 2023, arXiv:2210.17323.
+\bibitem{lin2024} J. Lin et al., ``AWQ: Activation-aware Weight Quantization for LLM Compression and Acceleration,'' \emph{MLSys}, 2024, arXiv:2306.00978.
+\bibitem{tseng2024quip} A. Tseng, J. Chee, Q. Sun, V. Kuleshov y C. De Sa, ``QuIP\#: Even Better LLM Quantization with Hadamard Incoherence and Lattice Codebooks,'' \emph{ICML}, 2024, arXiv:2402.04396.
+\bibitem{tseng2024qtip} A. Tseng, Q. Sun, D. Hou y C. De Sa, ``QTIP: Quantization with Trellises and Incoherence Processing,'' \emph{NeurIPS}, 2024, arXiv:2406.11235.
+\bibitem{demoura2021} L. de Moura y S. Ullrich, ``The Lean 4 Theorem Prover and Programming Language,'' \emph{CADE-28}, LNCS 12699, pp. 625--635, 2021, DOI: \texttt{10.1007/978-3-030-79876-5\_37}.
+\bibitem{ramirez2026_06} M. M. Ram\'irez Tamayo, \emph{Dipolar GPU Shaders}, Zenodo, DOI: \texttt{10.5281/zenodo.24964900}, 2026.
+\bibitem{ramirez2026_09} M. M. Ram\'irez Tamayo, \emph{Octonionic Phase Geometry}, Zenodo, DOI: \texttt{10.5281/zenodo.24741411}, 2026.
+\end{thebibliography}
+\end{document}

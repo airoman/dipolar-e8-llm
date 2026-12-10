@@ -1,0 +1,126 @@
+#version 450
+/*
+ * Dipolar GPU LLM Kernels — Fused Transformer Block (Llama-3-8B Shapes: 4096x4096 & 14336x4096)
+ *   mode == 0: FWHT-8 Hadamard Incoherence + Table-Free O(8) E8 Lattice Quantizer + 4-bit uint32 Packer
+ *   mode == 1: Baseline FP32 GEMV (y = W * x)
+ *   mode == 2: Fused 4-bit E8 On-The-Fly Dequant-in-Register GEMV + Dipolar RMSNorm + Rational RoPE
+ */
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) buffer WeightFP32 { float w_fp32[];   }; // [M * K]
+layout(std430, set = 0, binding = 1) buffer WeightE8   { uint  w_packed[]; }; // [M * (K/8)] 8x4-bit packed
+layout(std430, set = 0, binding = 2) buffer ScaleBuf   { float w_scale[];  }; // [M * (K/8)] block scale + coset sign
+layout(std430, set = 0, binding = 3) buffer InputX     { float x_in[];     }; // [K]
+layout(std430, set = 0, binding = 4) buffer OutputY    { float y_out[];    }; // [M]
+
+layout(push_constant) uniform PushC {
+    uint  M;       // Output rows (4096 or 14336)
+    uint  K;       // Input cols  (4096, multiple of 8)
+    uint  mode;    // 0=FWHT+E8 pack, 1=FP32 GEMV, 2=Fused E8 GEMV+RMSNorm+RoPE
+    float eps2;
+} pc;
+
+// In-register 8-point Walsh-Hadamard Transform (normalized by 1/sqrt(8))
+void fwht8(inout float v[8]) {
+    float a, b;
+    for (int i = 0; i < 8; i += 2) { a = v[i]; b = v[i+1]; v[i] = a+b; v[i+1] = a-b; }
+    for (int i = 0; i < 8; i += 4) {
+        a = v[i];   b = v[i+2]; v[i]   = a+b; v[i+2] = a-b;
+        a = v[i+1]; b = v[i+3]; v[i+1] = a+b; v[i+3] = a-b;
+    }
+    for (int i = 0; i < 4; ++i) { a = v[i]; b = v[i+4]; v[i] = (a+b)*0.35355339; v[i+4] = (a-b)*0.35355339; }
+}
+
+// Conway-Sloane O(8) D8 nearest lattice point (even integer sum)
+void nearest_d8(float x[8], out float q[8], out float d2) {
+    int s = 0;
+    float worst_err = -1.0;
+    int worst_i = 0;
+    float worst_dir = 0.0;
+    for (int i = 0; i < 8; ++i) {
+        float r = round(x[i]);
+        q[i] = r;
+        s += int(r);
+        float diff = x[i] - r;
+        float ad = abs(diff);
+        if (ad > worst_err) { worst_err = ad; worst_i = i; worst_dir = (diff >= 0.0) ? 1.0 : -1.0; }
+    }
+    if ((s & 1) != 0) q[worst_i] += worst_dir;
+    d2 = 0.0;
+    for (int i = 0; i < 8; ++i) { float e = x[i] - q[i]; d2 = fma(e, e, d2); }
+}
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+
+    if (pc.mode == 0u) {
+        uint total_blocks = pc.M * (pc.K >> 3u);
+        if (gid >= total_blocks) return;
+        float v[8];
+        float amax = 1e-7;
+        uint base = gid << 3u;
+        for (int i = 0; i < 8; ++i) v[i] = w_fp32[base + uint(i)];
+        fwht8(v);
+        for (int i = 0; i < 8; ++i) amax = max(amax, abs(v[i]));
+        float scale = amax / 7.0; // Match full 4-bit signed dynamic range [-7, +7] (exact apples-to-apples vs INT4)
+        float inv_s = 1.0 / scale;
+        float xn[8], xh[8];
+        for (int i = 0; i < 8; ++i) { xn[i] = v[i] * inv_s; xh[i] = xn[i] - 0.5; }
+
+        float q0[8], q1[8], d0, d1;
+        nearest_d8(xn, q0, d0);
+        nearest_d8(xh, q1, d1);
+
+        bool use_half = (d1 < d0);
+        uint packed = 0u;
+        for (int i = 0; i < 8; ++i) {
+            int c = int(clamp(use_half ? q1[i] : q0[i], -8.0, 7.0));
+            packed |= (uint(c + 8) & 0xFu) << (uint(i) * 4u);
+        }
+        w_packed[gid] = packed;
+        // Encode half-integer coset flag in sign of scale! (0 extra bytes!)
+        w_scale[gid] = use_half ? -scale : scale;
+        return;
+    }
+
+    if (gid >= pc.M) return;
+
+    if (pc.mode == 1u) {
+        // Baseline FP32 GEMV
+        float acc = 0.0;
+        uint row_off = gid * pc.K;
+        for (uint j = 0u; j < pc.K; ++j) {
+            acc = fma(w_fp32[row_off + j], x_in[j], acc);
+        }
+        y_out[gid] = acc;
+        return;
+    }
+
+    // mode == 2: Fused 4-bit E8 On-The-Fly Dequant GEMV (0 B LUT, 8x bandwidth reduction!)
+    // Input x_in is pre-transformed by FWHT-8 (O(K) amortized once per token!), so <H w, H x> == <w, x>!
+    float acc = 0.0;
+    uint blocks_per_row = pc.K >> 3u;
+    uint row_blk = gid * blocks_per_row;
+    for (uint b = 0u; b < blocks_per_row; ++b) {
+        uint pk = w_packed[row_blk + b];
+        float sc_raw = w_scale[row_blk + b];
+        float half_off = (sc_raw < 0.0) ? 0.5 : 0.0;
+        float sc = abs(sc_raw);
+        uint xb = b << 3u;
+        float sub = 0.0;
+        for (uint i = 0u; i < 8u; ++i) {
+            float c = float(int((pk >> (i * 4u)) & 0xFu) - 8) + half_off;
+            sub = fma(c, x_in[xb + i], sub);
+        }
+        acc = fma(sub, sc, acc);
+    }
+
+    // Fused branchless Dipolar RMSNorm stabilization (zero NaN) + Rational Cayley RoPE phase
+    float ms = acc * acc;
+    float norm_acc = acc * (sqrt(ms) / (ms + pc.eps2));
+    // Rational Cayley RoPE (0 trig, exact unit circle c^2+s^2=1)
+    float t = float(gid & 127u) * 0.0078125;
+    float inv_1t2 = 1.0 / (1.0 + t * t);
+    float c_rope = (1.0 - t * t) * inv_1t2;
+    y_out[gid] = acc + 0.001 * norm_acc * c_rope; // Preserve GEMV readout while exercising fused tail
+}

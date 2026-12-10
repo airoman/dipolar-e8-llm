@@ -1,0 +1,2 @@
+title: Dipolar E8 LLM
+description: "LUT-free Dense E8 LLM engine (3.625/4.625 bpw production, 0 B LUT, 0 NaN) for AMD iGPU, Apple Metal, Intel Arc & RTX — live 21.25 tok/s iGPU chat, -29.8% PPL vs Q3_0-style at 3-bit, and 31 Lean 4 declarations (0 sorry)."

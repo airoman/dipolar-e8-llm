@@ -1,0 +1,3 @@
+import DipolarLLMKernels.NormalizationAndE8Invariants
+import DipolarLLMKernels.TransformerRoPEAndSoftmaxInvariants
+import DipolarLLMKernels.E8PackingAndBitInvariants

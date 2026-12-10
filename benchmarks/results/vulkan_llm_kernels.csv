@@ -1,0 +1,151 @@
+gpu_name,gpu_type,workload,blocks8d,iters,trial_idx,base_ms,dip_ms,ratio
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,0,0.97088,0.069632,13.943
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,1,0.969728,0.069632,13.9265
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,2,0.970752,0.069632,13.9412
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,3,0.969728,0.069632,13.9265
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,4,0.970752,0.069632,13.9412
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,5,0.969728,0.069632,13.9265
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,6,1.16019,0.07168,16.1857
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,7,0.970752,0.069632,13.9412
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,8,0.970752,0.069632,13.9412
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,9,0.970752,0.069632,13.9412
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,10,0.969728,0.069632,13.9265
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,11,0.970752,0.069632,13.9412
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,12,0.969728,0.069632,13.9265
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,13,0.970752,0.069632,13.9412
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,14,0.969728,0.069632,13.9265
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,15,0.9728,0.069632,13.9706
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,16,0.975872,0.069632,14.0147
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,17,0.9728,0.069632,13.9706
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,18,0.971776,0.069632,13.9559
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,19,0.9728,0.069632,13.9706
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,20,0.971776,0.069632,13.9559
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,21,0.9728,0.069632,13.9706
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,22,1.17043,0.07168,16.3286
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,23,0.974848,0.069632,14
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",524288,4,24,0.974848,0.069632,14
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,0,0.340096,0.338944,1.0034
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,1,0.339968,0.483328,0.70339
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,2,0.335872,0.33792,0.993939
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,3,0.342016,0.33792,1.01212
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,4,0.338944,0.336896,1.00608
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,5,0.340992,0.33792,1.00909
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,6,0.33792,0.342016,0.988024
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,7,0.335872,0.346112,0.970414
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,8,0.335872,0.339968,0.987952
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,9,0.339968,0.344064,0.988095
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,10,0.339968,0.34304,0.991045
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,11,0.342016,0.335872,1.01829
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,12,0.33792,0.339968,0.993976
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,13,0.339968,0.340992,0.996997
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,14,0.342016,0.33792,1.01212
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,15,0.339968,0.339968,1
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,16,0.339968,0.34304,0.991045
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,17,0.33792,0.342016,0.988024
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,18,0.339968,0.344064,0.988095
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,19,0.339968,0.340992,0.996997
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,20,0.339968,0.33792,1.00606
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,21,0.33792,0.33792,1
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,22,0.344064,0.338944,1.01511
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,23,0.33792,0.33792,1
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,24,0.34816,0.333824,1.04294
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,0,0.381056,0.376832,1.01121
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,1,0.380928,0.376832,1.01087
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,2,0.381952,0.37888,1.00811
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,3,0.380928,0.37888,1.00541
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,4,0.380928,0.379904,1.0027
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,5,0.382976,0.37888,1.01081
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,6,0.380928,0.376832,1.01087
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,7,0.381952,0.37888,1.00811
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,8,0.380928,0.37888,1.00541
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,9,0.382976,0.37888,1.01081
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,10,0.514048,0.387072,1.32804
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,11,0.385024,0.60928,0.631933
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,12,0.387072,0.380928,1.01613
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,13,0.385024,0.380928,1.01075
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,14,0.382976,0.37888,1.01081
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,15,0.382976,0.380928,1.00538
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,16,0.380928,0.379904,1.0027
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,17,0.380928,0.380928,1
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,18,0.382976,0.37888,1.01081
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,19,0.382976,0.379904,1.00809
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,20,0.382976,0.37888,1.01081
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,21,0.382976,0.37888,1.01081
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,22,0.381952,0.37888,1.00811
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,23,0.382976,0.37888,1.01081
+"NVIDIA GeForce RTX 5060 Ti",discrete_dgpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",2097152,32,24,0.382976,0.379904,1.00809
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,0,1.18748,0.13856,8.57015
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,1,1.18752,0.13672,8.68578
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,2,1.18792,0.13676,8.68617
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,3,1.18764,0.13716,8.65879
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,4,1.1878,0.13672,8.68783
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,5,1.18808,0.13692,8.67718
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,6,1.18768,0.1366,8.69458
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,7,1.18776,0.13732,8.64958
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,8,1.18732,0.13704,8.66404
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,9,1.18744,0.13688,8.67504
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,10,1.1876,0.13712,8.66103
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,11,1.18796,0.1368,8.68392
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,12,1.1876,0.137,8.66861
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,13,1.18776,0.13736,8.64706
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,14,1.18748,0.13688,8.67534
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,15,1.1872,0.13672,8.68344
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,16,1.1874,0.13612,8.72319
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,17,1.18764,0.13672,8.68666
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,18,1.18752,0.13748,8.63777
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,19,1.18816,0.13744,8.64494
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,20,1.18724,0.13688,8.67358
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,21,1.18732,0.1366,8.69195
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,22,1.18756,0.13748,8.63806
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,23,1.18828,0.1368,8.68626
+"AMD Radeon(TM) Graphics",integrated_igpu,"E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)",65536,2,24,1.18756,0.13692,8.67339
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,0,0.87156,0.79008,1.10313
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,1,0.87372,0.78916,1.10715
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,2,0.87096,0.78908,1.10377
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,3,0.87152,0.79108,1.10168
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,4,0.87216,0.78996,1.10406
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,5,0.87068,0.78868,1.10397
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,6,0.871,0.78964,1.10303
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,7,0.87512,0.78936,1.10864
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,8,0.87108,0.78936,1.10353
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,9,0.87116,0.79044,1.10212
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,10,0.87144,0.79664,1.09389
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,11,0.87144,0.78956,1.1037
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,12,0.87132,0.78952,1.10361
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,13,0.8712,0.78936,1.10368
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,14,0.87208,0.78968,1.10435
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,15,0.87152,0.78912,1.10442
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,16,0.86976,0.78972,1.10135
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,17,0.87684,0.78912,1.11116
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,18,0.87268,0.79196,1.10192
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,19,0.86964,0.79592,1.09262
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,20,0.878,0.79572,1.1034
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,21,0.87256,0.78828,1.10692
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,22,0.87044,0.78944,1.1026
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,23,0.8716,0.7896,1.10385
+"AMD Radeon(TM) Graphics",integrated_igpu,"Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)",524288,12,24,0.8708,0.78832,1.10463
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,0,1.33664,1.23552,1.08184
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,1,1.33612,1.23436,1.08244
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,2,1.33668,1.23544,1.08195
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,3,1.33592,1.23476,1.08193
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,4,1.33612,1.2358,1.08118
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,5,1.33628,1.2344,1.08253
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,6,1.3356,1.23456,1.08184
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,7,1.33616,1.2352,1.08174
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,8,1.336,1.23444,1.08227
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,9,1.33616,1.23616,1.0809
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,10,1.33608,1.2348,1.08202
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,11,1.33688,1.23504,1.08246
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,12,1.3362,1.23432,1.08254
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,13,1.3386,1.23436,1.08445
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,14,1.33616,1.234,1.08279
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,15,1.33568,1.23468,1.0818
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,16,1.33576,1.23612,1.08061
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,17,1.33596,1.23584,1.08101
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,18,1.33612,1.2348,1.08205
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,19,1.33592,1.23464,1.08203
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,20,1.33708,1.2366,1.08126
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,21,1.3366,1.23544,1.08188
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,22,1.33628,1.23544,1.08162
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,23,1.33648,1.23616,1.08115
+"AMD Radeon(TM) Graphics",integrated_igpu,"AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)",524288,12,24,1.33664,1.23504,1.08226

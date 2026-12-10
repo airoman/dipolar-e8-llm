@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="description" content="LUT-free Dense E8 LLM engine (3.625/4.625 bpw production, 0 B LUT, 0 NaN) for AMD iGPU, Apple Metal, Intel Arc &amp; RTX — live 21.25 tok/s iGPU chat, -29.8% PPL vs Q3_0-style at 3-bit, and 31 Lean 4 declarations (0 sorry)." />
+<title>Dipolar E8 LLM — Can My Mac / iGPU / RTX Run This Model?</title>
+<style>
+  :root { --bg:#0b1020; --panel:#131b31; --card:#0f1629; --border:#243254; --cyan:#00e5ff; --green:#00e676; --gold:#ffc107; --red:#ff5252; --text:#f1f5f9; --muted:#94a3b8; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); line-height:1.5; padding:24px; }
+  .wrap { max-width:1060px; margin:0 auto; }
+  h1 { margin:0 0 6px; font-size:1.85rem; }
+  .sub { color:var(--cyan); margin:0 0 22px; font-size:0.98rem; }
+  .controls { display:grid; grid-template-columns:2fr 1fr 1fr; gap:14px; background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:18px; margin-bottom:20px; }
+  label { display:block; font-size:0.8rem; color:var(--muted); margin-bottom:6px; text-transform:uppercase; letter-spacing:0.04em; }
+  select, input { width:100%; padding:10px 12px; border-radius:8px; border:1px solid var(--border); background:var(--card); color:var(--text); font-size:0.95rem; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(310px,1fr)); gap:14px; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:16px; }
+  .card h3 { margin:0 0 4px; font-size:1.05rem; display:flex; justify-content:space-between; align-items:center; }
+  .tag { font-size:0.75rem; padding:3px 8px; border-radius:99px; font-weight:700; }
+  .ok { background:rgba(0,230,118,0.16); color:var(--green); border:1px solid rgba(0,230,118,0.4); }
+  .warn { background:rgba(255,193,7,0.16); color:var(--gold); border:1px solid rgba(255,193,7,0.4); }
+  .no { background:rgba(255,82,82,0.16); color:var(--red); border:1px solid rgba(255,82,82,0.4); }
+  .row { display:flex; justify-content:space-between; font-size:0.88rem; padding:6px 0; border-bottom:1px solid rgba(36,50,84,0.6); }
+  .row:last-child { border-bottom:none; }
+  .muted { color:var(--muted); }
+  .cmdbox { margin-top:22px; background:var(--card); border:1px solid var(--cyan); border-radius:12px; padding:16px; }
+  pre { margin:8px 0 0; overflow-x:auto; color:var(--green); font-family:Consolas,monospace; font-size:0.88rem; }
+  .note { margin-top:16px; font-size:0.82rem; color:var(--muted); }
+  @media (max-width:720px){ .controls { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Dipolar E8 LLM — Can My Device Run This Model?</h1>
+  <p class="sub">Compare Ollama Q4_K_M (~4.85 bpw) vs. LUT-Free Dense E8 (3.625 / 4.625 bpw production, 0 B LUT, 0 NaN) on Apple Silicon, AMD iGPU, Intel Arc &amp; NVIDIA RTX. <strong>Note:</strong> 2.625 bpw is experimental in v1.0.0 (requires FWHT-8 in v1.1.0; not recommended for chat).</p>
+
+  <div class="controls">
+    <div>
+      <label for="preset">Choose Your Device / Chip</label>
+      <select id="preset"></select>
+    </div>
+    <div>
+      <label for="ram">Usable GPU / Unified RAM (GB)</label>
+      <input id="ram" type="number" step="0.5" min="2" max="192" />
+    </div>
+    <div>
+      <label for="bw">Effective Memory Bandwidth (GB/s)</label>
+      <input id="bw" type="number" step="5" min="10" max="1600" />
+    </div>
+  </div>
+
+  <div class="grid" id="cards"></div>
+
+  <div class="cmdbox">
+    <strong id="cmdTitle">Quickstart Command for Your Device</strong>
+    <pre id="cmdText"></pre>
+  </div>
+
+  <p class="note">
+    <strong>Honest Note:</strong> Speeds are memory-bandwidth estimates (<code>tok/s &approx; 0.78 &times; BW / active_model_GB</code>). Models exceeding usable GPU/Unified RAM trigger SSD swap or PCIe CPU offload (~0.5–2 tok/s). <code>4.625 bpw</code> &amp; <code>3.625 bpw</code> run out-of-the-box in <code>v1.0.0</code>; <code>2.625 bpw</code> pairs with fused <code>FWHT-8</code> pre-rotation in <code>v1.1.0</code> for small/dense models. Repository: <a href="https://github.com/airoman/dipolar-e8-llm" style="color:#00e5ff;">github.com/airoman/dipolar-e8-llm</a>.
+  </p>
+</div>
+<script>
+const PRESETS = [
+  { name:"MacBook Air / Mac Mini M1 (8 GB Unified)", ram:5.3, bw:68, backend:"metal" },
+  { name:"Mac Mini M4 Base (16 GB Unified)", ram:12.0, bw:120, backend:"metal" },
+  { name:"Mac Mini M4 Pro (48 GB Unified)", ram:38.0, bw:273, backend:"metal" },
+  { name:"AMD Ryzen 780M / 890M Laptop / ROG Ally (16 GB)", ram:11.0, bw:90, backend:"vulkan_igpu" },
+  { name:"AMD Ryzen Desktop 2-CU iGPU (16 GB, Measured Live)", ram:11.0, bw:18, backend:"vulkan_igpu" },
+  { name:"AMD Ryzen AI Max Strix Halo (64 GB Unified)", ram:52.0, bw:256, backend:"vulkan_igpu" },
+  { name:"Steam Deck OLED (16 GB Unified)", ram:10.5, bw:88, backend:"vulkan_igpu" },
+  { name:"NVIDIA RTX 3060 / 4060 (8 GB VRAM)", ram:7.4, bw:272, backend:"vulkan_rtx" },
+  { name:"NVIDIA RTX 5060 Ti (16 GB GDDR7, Measured Live)", ram:15.0, bw:380, backend:"vulkan_rtx" },
+  { name:"NVIDIA RTX 4090 (24 GB VRAM)", ram:22.8, bw:900, backend:"vulkan_rtx" }
+];
+
+const MODELS = [
+  { name:"Llama-3.2-3B / Qwen-2.5-3B", params:3.0, active:3.0 },
+  { name:"Llama-3.1-8B / Qwen-2.5-7B", params:8.0, active:8.0 },
+  { name:"Qwen-2.5-14B / Phi-4-14B", params:14.0, active:14.0 },
+  { name:"Gemma-4-26B-A4B (MoE, 4B active)", params:26.0, active:4.0 },
+  { name:"Qwen-2.5-32B / DeepSeek-R1-32B", params:32.0, active:32.0 },
+  { name:"Llama-3.3-70B", params:70.0, active:70.0 }
+];
+
+const sel = document.getElementById("preset");
+const ramIn = document.getElementById("ram");
+const bwIn = document.getElementById("bw");
+const cards = document.getElementById("cards");
+const cmdTitle = document.getElementById("cmdTitle");
+const cmdText = document.getElementById("cmdText");
+
+PRESETS.forEach((p, i) => {
+  const o = document.createElement("option");
+  o.value = i; o.textContent = p.name;
+  sel.appendChild(o);
+});
+
+function estTokS(activeB, bpw, bw, fits) {
+  const actGB = activeB * (bpw / 8.0);
+  if (!fits) return "~0.5–2 tok/s (swap/offload)";
+  const t = (0.78 * bw) / actGB;
+  return `~${t.toFixed(1)} tok/s`;
+}
+
+function render() {
+  const p = PRESETS[sel.value];
+  const ram = parseFloat(ramIn.value) || p.ram;
+  const bw = parseFloat(bwIn.value) || p.bw;
+
+  cards.innerHTML = MODELS.map(m => {
+    const q4GB = m.params * (4.85 / 8.0);
+    const e3GB = m.params * (3.625 / 8.0);
+    const e2GB = m.params * (2.625 / 8.0);
+    const q4Fits = q4GB <= ram;
+    const e3Fits = e3GB <= ram;
+    const e2Fits = e2GB <= ram;
+
+    let badge = `<span class="tag no">Too Large</span>`;
+    if (e3Fits && !q4Fits) badge = `<span class="tag ok">UNLOCKED @ 3.625 bpw!</span>`;
+    else if (q4Fits) badge = `<span class="tag ok">Fits (+Faster)</span>`;
+    else if (e2Fits) badge = `<span class="tag warn">Experimental @ 2.625 (v1.1 FWHT-8)</span>`;
+
+    return `<div class="card">
+      <h3>${m.name} ${badge}</h3>
+      <div class="row"><span class="muted">Ollama Q4_K_M (4.85 bpw)</span><span>${q4GB.toFixed(1)} GB &middot; ${estTokS(m.active,4.85,bw,q4Fits)}</span></div>
+      <div class="row"><span class="muted">Dense E8 3.625 bpw (v1.0 prod)</span><span style="color:${e3Fits?'#00e676':'#ff5252'}">${e3GB.toFixed(1)} GB &middot; ${estTokS(m.active,3.625,bw,e3Fits)}</span></div>
+      <div class="row"><span class="muted">Dense E8 2.625 bpw (exp. v1.0, req. FWHT-8)</span><span style="color:${e2Fits?'#ffc107':'#ff5252'}">${e2GB.toFixed(1)} GB &middot; ${estTokS(m.active,2.625,bw,e2Fits)}</span></div>
+    </div>`;
+  }).join("");
+
+  if (p.backend === "metal") {
+    cmdTitle.textContent = "Native Apple Silicon Metal Command (Mac Mini / MacBook — Zero Vulkan Required)";
+    cmdText.textContent =
+`git clone https://github.com/airoman/dipolar-e8-llm.git
+cd dipolar-e8-llm
+clang++ -O3 -std=c++20 -fobjc-arc -framework Metal -framework Foundation \\
+    engine/bench_metal_macmini.mm -o bench_metal_macmini
+./bench_metal_macmini shaders/dipolar_e8_dense_gemv.metal`;
+  } else {
+    const gIdx = p.backend === "vulkan_igpu" ? 1 : 0;
+    cmdTitle.textContent = `Vulkan 1.4 Live Chat Command (--gpu ${gIdx})`;
+    cmdText.textContent =
+`git clone https://github.com/airoman/dipolar-e8-llm.git
+cd dipolar-e8-llm
+ollama pull qwen2.5:0.5b-instruct-q8_0
+python dipolar_llm.py chat --gpu ${gIdx} --bits 4 --prompt "Explain how Vulkan runs local LLMs."`;
+  }
+}
+
+sel.addEventListener("change", () => {
+  const p = PRESETS[sel.value];
+  ramIn.value = p.ram; bwIn.value = p.bw;
+  render();
+});
+ramIn.addEventListener("input", render);
+bwIn.addEventListener("input", render);
+
+ramIn.value = PRESETS[0].ram;
+bwIn.value = PRESETS[0].bw;
+render();
+</script>
+</body>
+</html>

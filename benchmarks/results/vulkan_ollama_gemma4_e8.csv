@@ -1,0 +1,7 @@
+gpu_name,layer,src_type,M,K,fp32_ms,e8_ms,speedup,eff_bw_gbs,cos_sim,e8_rel_err,int4_rel_err,err_reduction_pct,non_finite
+"NVIDIA GeForce RTX 5060 Ti","blk.29.attn_q.weight",Q8_0,4096,2816,0.430912,0.09024,4.77518,511.274,0.997511,0.0707481,0.0728978,2.94902,0
+"NVIDIA GeForce RTX 5060 Ti","blk.29.attn_output.weight",Q8_0,2816,8192,0.819904,0.2648,3.09631,348.469,0.997539,0.0702955,0.0742911,5.37825,0
+"NVIDIA GeForce RTX 5060 Ti","blk.29.ffn_gate.weight",Q8_0,2112,2816,0.270912,0.090496,2.99364,262.88,0.99735,0.0728626,0.0732116,0.476758,0
+"AMD Radeon(TM) Graphics","blk.29.attn_q.weight",Q8_0,4096,2816,69.6474,5.5702,12.5036,8.28289,0.997518,0.0706136,0.0728978,3.13351,0
+"AMD Radeon(TM) Graphics","blk.29.attn_output.weight",Q8_0,2816,8192,161.377,25.0117,6.45207,3.68926,0.997525,0.0704878,0.0742911,5.11945,0
+"AMD Radeon(TM) Graphics","blk.29.ffn_gate.weight",Q8_0,2112,2816,31.1648,2.67516,11.6497,8.89276,0.997334,0.0730794,0.0732116,0.180611,0

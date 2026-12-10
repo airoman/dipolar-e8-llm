@@ -1,0 +1,9 @@
+.lake/
+build/
+__pycache__/
+*.exe
+*.o
+*.obj
+*.pdb
+*.pyc
+.DS_Store

@@ -1,0 +1,253 @@
+#version 450
+/*
+ * Turbo C — True Physical VRAM-Dense E8 Superblock Quantization (0 B LUT, Vulkan 1.4):
+ *   64 weights per superblock (8 E8 blocks of 8 weights):
+ *     - w_meta[sb]      : packHalf2x16(scale_lo32, scale_hi32) -> 2 FP16 scales = 0.500 bpw
+ *     - w_coset[sb>>2]  : 8 coset bits per superblock (1 bit/E8 block)        = 0.125 bpw
+ *     - w_data          :
+ *         * E8_Q4 (4-bit): 8 uint32 / 64 weights (8 weights/uint32)           = 4.625 bpw TOTAL!
+ *         * E8_Q3 (3-bit): 6 uint32 / 64 weights (dense 32x3b in 3 uint32)    = 3.625 bpw TOTAL!
+ *         * E8_Q2 (2-bit): 4 uint32 / 64 weights (16 weights/uint32!)         = 2.625 bpw TOTAL!
+ *
+ *   Coalesced 32-thread-per-row cooperative GEMV (8 rows per 256-thread workgroup).
+ *   Zero lookup tables (0 B LUT). Zero NaN. Native on NVIDIA RTX, AMD Radeon iGPU, Intel & WebGPU.
+ */
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) buffer WeightFP32 { float w_fp32[];  }; // [M * K]
+layout(std430, set = 0, binding = 1) buffer DataBuf    { uint  w_data[];  }; // Dense packed bits
+layout(std430, set = 0, binding = 2) buffer MetaBuf    { uint  w_meta[];  }; // [M * (K/64)] 2xFP16 scales
+layout(std430, set = 0, binding = 3) buffer CosetBuf   { uint  w_coset[]; }; // [M * (K/64) / 4] 8 bits/sb
+layout(std430, set = 0, binding = 4) buffer InputX     { float x_in[];    }; // [K]
+layout(std430, set = 0, binding = 5) buffer OutputY    { float y_out[];   }; // [M]
+
+layout(push_constant) uniform PushC {
+    uint M;
+    uint K;      // Multiple of 64
+    uint mode;   // 0=Pack Superblock, 1=Coalesced FP32 GEMV, 2=Dense E8 GEMV
+    uint bits;   // 2 (2.625 bpw), 3 (3.625 bpw), or 4 (4.625 bpw)
+} pc;
+
+shared float s_red[256];
+
+void fwht8(inout float v[8]) {
+    float a, b;
+    for (int i = 0; i < 8; i += 2) { a = v[i]; b = v[i+1]; v[i] = a+b; v[i+1] = a-b; }
+    for (int i = 0; i < 8; i += 4) {
+        a = v[i];   b = v[i+2]; v[i]   = a+b; v[i+2] = a-b;
+        a = v[i+1]; b = v[i+3]; v[i+1] = a+b; v[i+3] = a-b;
+    }
+    for (int i = 0; i < 4; ++i) { a = v[i]; b = v[i+4]; v[i] = (a+b)*0.35355339; v[i+4] = (a-b)*0.35355339; }
+}
+
+void nearest_d8_bounded(float x[8], float qmin, float qmax, out float q[8], out float d2) {
+    int s = 0;
+    float worst_err = -1.0;
+    int worst_i = 0;
+    float worst_dir = 0.0;
+    for (int i = 0; i < 8; ++i) {
+        float r = clamp(round(x[i]), qmin, qmax);
+        q[i] = r;
+        s += int(r);
+        float diff = x[i] - r;
+        float dir = (diff >= 0.0) ? 1.0 : -1.0;
+        if (r + dir > qmax) dir = -1.0;
+        if (r + dir < qmin) dir = 1.0;
+        float ad = abs(diff);
+        if (ad > worst_err) { worst_err = ad; worst_i = i; worst_dir = dir; }
+    }
+    if ((s & 1) != 0) q[worst_i] += worst_dir;
+    d2 = 0.0;
+    for (int i = 0; i < 8; ++i) { float e = x[i] - q[i]; d2 = fma(e, e, d2); }
+}
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint lid = gl_LocalInvocationID.x;
+
+    // -------------------------------------------------------------------------
+    // MODE 0: Pack 1 Superblock (64 weights = 8 E8 blocks) per thread
+    // -------------------------------------------------------------------------
+    if (pc.mode == 0u) {
+        uint total_sb = pc.M * (pc.K >> 6u);
+        if (gid >= total_sb) return;
+
+        float qbias = (pc.bits == 2u) ? 2.0 : ((pc.bits == 3u) ? 4.0 : 8.0);
+        float qmax  = qbias - 1.0;
+        float qmin  = -qbias;
+        float qdiv  = (pc.bits == 2u) ? 1.5 : ((pc.bits == 3u) ? 3.5 : 7.0);
+        uint  mask  = (1u << pc.bits) - 1u;
+
+        // Load & FWHT-8 all 64 weights in 2 halves (32 weights each -> 2 shared FP16 scales)
+        float W[64];
+        uint base = gid << 6u;
+        float amax0 = 1e-7, amax1 = 1e-7;
+        for (int blk = 0; blk < 8; ++blk) {
+            float v[8];
+            for (int i = 0; i < 8; ++i) v[i] = w_fp32[base + uint(blk * 8 + i)];
+            fwht8(v);
+            for (int i = 0; i < 8; ++i) {
+                W[blk * 8 + i] = v[i];
+                if (blk < 4) amax0 = max(amax0, abs(v[i]));
+                else         amax1 = max(amax1, abs(v[i]));
+            }
+        }
+
+        float sc0 = amax0 / qdiv;
+        float sc1 = amax1 / qdiv;
+        // Pack 2 FP16 scales into 1 uint32 (0.50 bpw!)
+        w_meta[gid] = packHalf2x16(vec2(sc0, sc1));
+        vec2 sc_q = unpackHalf2x16(w_meta[gid]); // Quantize using exact FP16 scale!
+        float inv0 = 1.0 / max(sc_q.x, 1e-7);
+        float inv1 = 1.0 / max(sc_q.y, 1e-7);
+
+        uint qvals[64];
+        uint coset_mask = 0u;
+        for (int blk = 0; blk < 8; ++blk) {
+            float invs = (blk < 4) ? inv0 : inv1;
+            float xn[8], xh[8], q0[8], q1[8], d0, d1;
+            for (int i = 0; i < 8; ++i) { xn[i] = W[blk * 8 + i] * invs; xh[i] = xn[i] - 0.5; }
+            nearest_d8_bounded(xn, qmin, qmax, q0, d0);
+            nearest_d8_bounded(xh, qmin, qmax, q1, d1);
+            bool use_half = (d1 < d0);
+            if (use_half) coset_mask |= (1u << uint(blk));
+            for (int i = 0; i < 8; ++i) {
+                int c = int(use_half ? q1[i] : q0[i]);
+                qvals[blk * 8 + i] = uint(c + int(qbias)) & mask;
+            }
+        }
+        // Store 8-bit coset mask safely via atomicOr into shared uint32 (4 superblocks per uint32)
+        uint c_word = gid >> 2u;
+        uint c_shift = (gid & 3u) * 8u;
+        atomicOr(w_coset[c_word], coset_mask << c_shift);
+
+        // Dense Structure-of-Arrays (SoA) per-row bit-packing for 100% warp-coalesced reads!
+        uint sb_per_row = pc.K >> 6u;
+        uint row_id = gid / sb_per_row;
+        uint sb_in_row = gid - row_id * sb_per_row;
+
+        if (pc.bits == 4u) {
+            uint rbase = row_id * (sb_per_row * 8u);
+            for (uint w = 0u; w < 8u; ++w) {
+                uint pk = 0u;
+                for (uint i = 0u; i < 8u; ++i) pk |= (qvals[w * 8u + i] << (i * 4u));
+                w_data[rbase + w * sb_per_row + sb_in_row] = pk;
+            }
+        } else if (pc.bits == 2u) {
+            uint rbase = row_id * (sb_per_row * 4u);
+            for (uint w = 0u; w < 4u; ++w) {
+                uint pk = 0u;
+                for (uint i = 0u; i < 16u; ++i) pk |= (qvals[w * 16u + i] << (i * 2u));
+                w_data[rbase + w * sb_per_row + sb_in_row] = pk;
+            }
+        } else {
+            uint rbase = row_id * (sb_per_row * 6u);
+            uint words[6] = uint[6](0u, 0u, 0u, 0u, 0u, 0u);
+            for (uint i = 0u; i < 64u; ++i) {
+                uint bitpos = i * 3u;
+                uint wi = bitpos >> 5u;
+                uint bo = bitpos & 31u;
+                uint v = qvals[i];
+                words[wi] |= (v << bo);
+                if (bo > 29u) words[wi + 1u] |= (v >> (32u - bo));
+            }
+            for (uint w = 0u; w < 6u; ++w) w_data[rbase + w * sb_per_row + sb_in_row] = words[w];
+        }
+        return;
+    }
+
+    // -------------------------------------------------------------------------
+    // COALESCED 32-THREAD-PER-ROW COOPERATIVE GEMV (8 rows per workgroup)
+    // -------------------------------------------------------------------------
+    uint lane = lid & 31u;
+    uint sub_row = lid >> 5u;
+    uint row = gl_WorkGroupID.x * 8u + sub_row;
+    float acc = 0.0;
+
+    if (row < pc.M) {
+        if (pc.mode == 1u) {
+            uint row_off = row * pc.K;
+            for (uint j = lane; j < pc.K; j += 32u) {
+                acc = fma(w_fp32[row_off + j], x_in[j], acc);
+            }
+        } else {
+            uint sb_per_row = pc.K >> 6u;
+            uint row_sb = row * sb_per_row;
+
+            for (uint sb = lane; sb < sb_per_row; sb += 32u) {
+                uint gsb = row_sb + sb;
+                vec2 sc = unpackHalf2x16(w_meta[gsb]);
+                uint cmask = (w_coset[gsb >> 2u] >> ((gsb & 3u) * 8u)) & 0xFFu;
+                uint xbase = sb << 6u;
+                float sub0 = 0.0, sub1 = 0.0;
+
+                if (pc.bits == 4u) {
+                    uint rbase = row * (sb_per_row * 8u);
+                    for (uint b = 0u; b < 8u; ++b) {
+                        uint pk = w_data[rbase + b * sb_per_row + sb];
+                        float hoff = ((cmask & (1u << b)) != 0u) ? 0.5 : 0.0;
+                        float s = 0.0;
+                        uint xb = xbase + (b << 3u);
+                        for (uint i = 0u; i < 8u; ++i) {
+                            float c = float(int((pk >> (i * 4u)) & 0xFu) - 8) + hoff;
+                            s = fma(c, x_in[xb + i], s);
+                        }
+                        if (b < 4u) sub0 += s; else sub1 += s;
+                    }
+                } else if (pc.bits == 2u) {
+                    uint rbase = row * (sb_per_row * 4u);
+                    for (uint w = 0u; w < 4u; ++w) {
+                        uint pk = w_data[rbase + w * sb_per_row + sb];
+                        uint b0 = w * 2u;
+                        uint b1 = b0 + 1u;
+                        float h0 = ((cmask & (1u << b0)) != 0u) ? 0.5 : 0.0;
+                        float h1 = ((cmask & (1u << b1)) != 0u) ? 0.5 : 0.0;
+                        float s0 = 0.0, s1 = 0.0;
+                        uint xb0 = xbase + (b0 << 3u);
+                        uint xb1 = xbase + (b1 << 3u);
+                        for (uint i = 0u; i < 8u; ++i) {
+                            s0 = fma(float(int((pk >> (i * 2u)) & 3u) - 2) + h0, x_in[xb0 + i], s0);
+                            s1 = fma(float(int((pk >> ((i + 8u) * 2u)) & 3u) - 2) + h1, x_in[xb1 + i], s1);
+                        }
+                        if (w < 2u) sub0 += (s0 + s1); else sub1 += (s0 + s1);
+                    }
+                } else {
+                    uint rbase = row * (sb_per_row * 6u);
+                    uint words[6];
+                    for (uint w = 0u; w < 6u; ++w) words[w] = w_data[rbase + w * sb_per_row + sb];
+                    for (uint b = 0u; b < 8u; ++b) {
+                        float hoff = ((cmask & (1u << b)) != 0u) ? 0.5 : 0.0;
+                        float s = 0.0;
+                        uint xb = xbase + (b << 3u);
+                        for (uint i = 0u; i < 8u; ++i) {
+                            uint idx = (b << 3u) + i;
+                            uint bp = idx * 3u;
+                            uint wi = bp >> 5u;
+                            uint bo = bp & 31u;
+                            uint v = (words[wi] >> bo) & 7u;
+                            if (bo > 29u) v |= (words[wi + 1u] << (32u - bo)) & 7u;
+                            s = fma(float(int(v) - 4) + hoff, x_in[xb + i], s);
+                        }
+                        if (b < 4u) sub0 += s; else sub1 += s;
+                    }
+                }
+                acc = fma(sub0, sc.x, acc);
+                acc = fma(sub1, sc.y, acc);
+            }
+        }
+    }
+
+    s_red[lid] = acc;
+    barrier();
+    if (lane < 16u) s_red[lid] += s_red[lid + 16u];
+    barrier();
+    if (lane < 8u)  s_red[lid] += s_red[lid + 8u];
+    barrier();
+    if (lane < 4u)  s_red[lid] += s_red[lid + 4u];
+    barrier();
+    if (lane < 2u)  s_red[lid] += s_red[lid + 2u];
+    barrier();
+    if (lane == 0u && row < pc.M) {
+        y_out[row] = s_red[lid] + s_red[lid + 1u];
+    }
+}

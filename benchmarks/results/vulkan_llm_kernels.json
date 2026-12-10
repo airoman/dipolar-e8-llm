@@ -1,0 +1,23 @@
+{
+  "benchmark": "dipolar-gpu-llm-kernels",
+  "devices": [
+    {
+      "gpu_name": "NVIDIA GeForce RTX 5060 Ti",
+      "gpu_type": "discrete_dgpu",
+      "workloads": [
+        {"name": "E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)", "blocks8d": 524288, "iters": 4, "base_med_ms": 0.9708, "dip_med_ms": 0.0696, "ratio_med": 13.9412, "min_ratio": 13.9265, "throughput_gscalars_s": 240.941, "nan_count": 0},
+        {"name": "Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)", "blocks8d": 2097152, "iters": 32, "base_med_ms": 0.3400, "dip_med_ms": 0.3400, "ratio_med": 0.9970, "min_ratio": 1.0061, "throughput_gscalars_s": 1579.181, "nan_count": 0},
+        {"name": "AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)", "blocks8d": 2097152, "iters": 32, "base_med_ms": 0.3830, "dip_med_ms": 0.3789, "ratio_med": 1.0108, "min_ratio": 1.0109, "throughput_gscalars_s": 1416.995, "nan_count": 0}
+      ]
+    },
+    {
+      "gpu_name": "AMD Radeon(TM) Graphics",
+      "gpu_type": "integrated_igpu",
+      "workloads": [
+        {"name": "E8 LLM Quantizer (240-Root Codebook vs O(8) Table-Free)", "blocks8d": 65536, "iters": 2, "base_med_ms": 1.1876, "dip_med_ms": 0.1369, "ratio_med": 8.6750, "min_ratio": 8.7217, "throughput_gscalars_s": 7.661, "nan_count": 0},
+        {"name": "Transformer RMSNorm (Guarded if+sqrt vs Branchless Dipolar)", "blocks8d": 524288, "iters": 12, "base_med_ms": 0.8714, "dip_med_ms": 0.7896, "ratio_med": 1.1037, "min_ratio": 1.1032, "throughput_gscalars_s": 63.746, "nan_count": 0},
+        {"name": "AdamW Optimizer Step (Guarded if+sqrt vs Branchless Dipolar)", "blocks8d": 524288, "iters": 12, "base_med_ms": 1.3362, "dip_med_ms": 1.2350, "ratio_med": 1.0819, "min_ratio": 1.0823, "throughput_gscalars_s": 40.753, "nan_count": 0}
+      ]
+    }
+  ]
+}

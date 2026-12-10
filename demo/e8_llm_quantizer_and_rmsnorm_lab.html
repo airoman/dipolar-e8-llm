@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dipolar GPU LLM Kernels — E8 Quantizer & Branchless RMSNorm/AdamW Lab</title>
+<style>
+  :root {
+    --bg: #080c14; --panel: #101726; --border: #23304a;
+    --text: #e6eefc; --muted: #8ea0c0;
+    --cyan: #38bdf8; --emerald: #34d399; --amber: #fbbf24; --rose: #fb7185;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    display: flex; flex-direction: column; min-height: 100vh;
+  }
+  header {
+    padding: 16px 24px; border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
+    background: linear-gradient(90deg, #0b1220, #111a2e);
+  }
+  header h1 { font-size: 1.15rem; font-weight: 700; }
+  header p { font-size: 0.85rem; color: var(--muted); margin-top: 2px; }
+  .badge {
+    font-size: 0.75rem; padding: 4px 10px; border-radius: 999px;
+    border: 1px solid #166534; background: #0b2b1a; color: var(--emerald); font-weight: 600;
+  }
+  main { display: grid; grid-template-columns: 320px 1fr; flex: 1; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  aside {
+    background: var(--panel); border-right: 1px solid var(--border);
+    padding: 18px; display: flex; flex-direction: column; gap: 16px;
+  }
+  .card { background: #0c1220; border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+  .card h2 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--cyan); margin-bottom: 10px; }
+  label { display: flex; justify-content: space-between; font-size: 0.83rem; margin-bottom: 6px; color: var(--muted); }
+  label strong { color: var(--text); }
+  input[type="range"] { width: 100%; accent-color: var(--emerald); margin-bottom: 10px; }
+  button {
+    background: #17233b; color: var(--text); border: 1px solid #2b3e63;
+    border-radius: 8px; padding: 8px 10px; font-size: 0.82rem; font-weight: 600; cursor: pointer; width: 100%;
+  }
+  button:hover { border-color: var(--cyan); }
+  .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .stat { background: #10192b; border: 1px solid #1d2a45; border-radius: 8px; padding: 8px 10px; }
+  .stat .k { font-size: 0.7rem; color: var(--muted); }
+  .stat .v { font-size: 0.95rem; font-weight: 700; margin-top: 2px; }
+  canvas { width: 100%; height: 100%; min-height: 540px; display: block; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Dipolar GPU LLM Kernels — E8 Quantizer & Branchless RMSNorm/AdamW Lab</h1>
+    <p>O(8) Conway–Sloane Table-Free E8 Quantization (0 B LUT) · Dead-Neuron-Safe RMSNorm & AdamW</p>
+  </div>
+  <span class="badge">RTX 5060 Ti: 13.94x E8 Speedup · 1.58T RMSNorm scalars/s</span>
+</header>
+<main>
+  <aside>
+    <div class="card">
+      <h2>E8 vs INT4 Live Block Sampler</h2>
+      <label>Gaussian Weight σ <strong id="lblSig">2.50</strong></label>
+      <input id="slSig" type="range" min="0.5" max="4.0" step="0.1" value="2.5">
+      <button id="btnSample">Sample 2,000 Fresh 8D LLM Blocks</button>
+    </div>
+    <div class="card">
+      <h2>RMSNorm / AdamW Stabilizer</h2>
+      <label>Dipolar ε <strong id="lblEps">0.15</strong></label>
+      <input id="slEps" type="range" min="0.04" max="0.50" step="0.01" value="0.15">
+      <div class="stat-grid">
+        <div class="stat"><div class="k">Z⁸ (INT4) MSE</div><div class="v" id="stZ8" style="color:var(--rose)">—</div></div>
+        <div class="stat"><div class="k">E8 O(8) MSE</div><div class="v" id="stE8" style="color:var(--emerald)">—</div></div>
+        <div class="stat"><div class="k">MSE Reduction</div><div class="v" id="stRed" style="color:var(--cyan)">—</div></div>
+        <div class="stat"><div class="k">Exact Ceiling 1/(2ε)</div><div class="v" id="stCeil" style="color:var(--amber)">—</div></div>
+      </div>
+    </div>
+    <div class="card" style="font-size:0.78rem; color:var(--muted); line-height:1.45;">
+      <strong>Top plot:</strong> Live 8D weight quantization error distribution (<code>E8</code> vs <code>Z⁸</code> at equal covolume = 1, <strong>0 bytes LUT</strong>).<br><br>
+      <strong>Bottom plot:</strong> Classical <code>1/√ms</code> blows up to <code>+∞ / NaN</code> at dead neurons (<code>ms → 0</code>), whereas Dipolar <code>√ms / (ms + ε²)</code> peaks at <code>1/(2ε)</code> and smoothly vanishes to <code>0</code> at <code>ms = 0</code>.
+    </div>
+  </aside>
+  <canvas id="cv"></canvas>
+</main>
+<script>
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+let sigma = 2.5, eps = 0.15;
+let histZ8 = new Array(32).fill(0), histE8 = new Array(32).fill(0);
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = cv.clientWidth * dpr;
+  cv.height = cv.clientHeight * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  draw();
+}
+window.addEventListener('resize', resize);
+
+function gauss() {
+  let u = 0, v = 0;
+  while (u === 0) u = Math.random();
+  while (v === 0) v = Math.random();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+}
+
+function nearestD8(x) {
+  const r = x.map(v => Math.round(v));
+  const d = x.map((v, i) => v - r[i]);
+  let parity = r.reduce((a, b) => a + b, 0) & 1;
+  if (parity) {
+    let w = 0;
+    for (let i = 1; i < 8; i++) if (Math.abs(d[i]) > Math.abs(d[w])) w = i;
+    r[w] += d[w] >= 0 ? 1 : -1;
+  }
+  return r;
+}
+
+function quantE8(x) {
+  const a = nearestD8(x);
+  const b = nearestD8(x.map(v => v - 0.5)).map(v => v + 0.5);
+  let da = 0, db = 0;
+  for (let i = 0; i < 8; i++) { da += (x[i] - a[i]) ** 2; db += (x[i] - b[i]) ** 2; }
+  return db < da ? b : a;
+}
+
+function sample() {
+  histZ8.fill(0); histE8.fill(0);
+  let sumZ = 0, sumE = 0, N = 2000;
+  for (let n = 0; n < N; n++) {
+    const x = Array.from({ length: 8 }, () => gauss() * sigma);
+    const qz = x.map(v => Math.round(v));
+    const qe = quantE8(x);
+    let ez = 0, ee = 0;
+    for (let i = 0; i < 8; i++) { ez += (x[i] - qz[i]) ** 2; ee += (x[i] - qe[i]) ** 2; }
+    ez /= 8; ee /= 8;
+    sumZ += ez; sumE += ee;
+    const bz = Math.min(31, Math.floor(ez / 0.22 * 32));
+    const be = Math.min(31, Math.floor(ee / 0.22 * 32));
+    histZ8[bz]++; histE8[be]++;
+  }
+  const mz = sumZ / N, me = sumE / N;
+  document.getElementById('stZ8').textContent = mz.toFixed(5);
+  document.getElementById('stE8').textContent = me.toFixed(5);
+  document.getElementById('stRed').textContent = `-${((1 - me / mz) * 100).toFixed(2)}%`;
+  document.getElementById('stCeil').textContent = (1 / (2 * eps)).toFixed(2);
+  draw();
+}
+
+function draw() {
+  const W = cv.clientWidth, H = cv.clientHeight;
+  ctx.fillStyle = '#080c14';
+  ctx.fillRect(0, 0, W, H);
+
+  // Top panel: E8 vs Z8 MSE Histogram
+  const pad = 34, mid = H * 0.48;
+  ctx.fillStyle = '#101726';
+  ctx.fillRect(pad, pad, W - 2 * pad, mid - pad - 12);
+  ctx.strokeStyle = '#23304a';
+  ctx.strokeRect(pad, pad, W - 2 * pad, mid - pad - 12);
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = 'bold 14px Segoe UI';
+  ctx.fillText('8D LLM Weight Quantization MSE Distribution: E8 Table-Free O(8) (Green) vs Scalar Z⁸ (Red)', pad + 16, pad + 26);
+
+  const maxH = Math.max(...histZ8, ...histE8, 1);
+  const bw = (W - 2 * pad - 40) / 32;
+  const baseY = mid - 26;
+  const maxBarH = mid - pad - 76;
+  for (let i = 0; i < 32; i++) {
+    const x = pad + 20 + i * bw;
+    const hz = (histZ8[i] / maxH) * maxBarH;
+    const he = (histE8[i] / maxH) * maxBarH;
+    ctx.fillStyle = 'rgba(251, 113, 133, 0.55)';
+    ctx.fillRect(x + 1, baseY - hz, bw * 0.45, hz);
+    ctx.fillStyle = 'rgba(52, 211, 153, 0.85)';
+    ctx.fillRect(x + bw * 0.48, baseY - he, bw * 0.45, he);
+  }
+
+  // Bottom panel: Branchless Dipolar RMSNorm / AdamW Gain Curve
+  const by0 = mid + 12, by1 = H - pad;
+  ctx.fillStyle = '#101726';
+  ctx.fillRect(pad, by0, W - 2 * pad, by1 - by0);
+  ctx.strokeStyle = '#23304a';
+  ctx.strokeRect(pad, by0, W - 2 * pad, by1 - by0);
+  ctx.fillStyle = '#34d399';
+  ctx.font = 'bold 14px Segoe UI';
+  ctx.fillText(`Branchless Dipolar Stabilizer sqrt(ms)/(ms + eps^2) vs Classical 1/sqrt(ms)  [Ceiling = ${(1/(2*eps)).toFixed(2)}]`, pad + 16, by0 + 26);
+
+  const gx0 = pad + 40, gx1 = W - pad - 30, gy0 = by0 + 48, gy1 = by1 - 24;
+  ctx.strokeStyle = '#475569'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(gx0, gy1); ctx.lineTo(gx1, gy1); ctx.moveTo(gx0, gy0); ctx.lineTo(gx0, gy1); ctx.stroke();
+
+  const yMax = Math.max(1 / (2 * eps) * 1.25, 4.0);
+  // Ceiling line
+  const yCeil = gy1 - ((1 / (2 * eps)) / yMax) * (gy1 - gy0);
+  ctx.strokeStyle = '#fbbf24'; ctx.setLineDash([6, 4]);
+  ctx.beginPath(); ctx.moveTo(gx0, yCeil); ctx.lineTo(gx1, yCeil); ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Classical 1/sqrt(ms)
+  ctx.strokeStyle = '#fb7185'; ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  for (let i = 1; i <= 200; i++) {
+    const ms = (i / 200) * 1.2;
+    const val = Math.min(yMax, 1.0 / Math.sqrt(ms));
+    const px = gx0 + (i / 200) * (gx1 - gx0);
+    const py = gy1 - (val / yMax) * (gy1 - gy0);
+    if (i === 1) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+
+  // Dipolar sqrt(ms) / (ms + eps^2)
+  ctx.strokeStyle = '#34d399'; ctx.lineWidth = 3.0;
+  ctx.beginPath();
+  for (let i = 0; i <= 200; i++) {
+    const ms = (i / 200) * 1.2;
+    const val = Math.sqrt(ms) / (ms + eps * eps);
+    const px = gx0 + (i / 200) * (gx1 - gx0);
+    const py = gy1 - (val / yMax) * (gy1 - gy0);
+    if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+}
+
+document.getElementById('slSig').oninput = e => { sigma = +e.target.value; document.getElementById('lblSig').textContent = sigma.toFixed(2); sample(); };
+document.getElementById('slEps').oninput = e => { eps = +e.target.value; document.getElementById('lblEps').textContent = eps.toFixed(2); document.getElementById('stCeil').textContent = (1/(2*eps)).toFixed(2); draw(); };
+document.getElementById('btnSample').onclick = sample;
+resize();
+sample();
+</script>
+</body>
+</html>

@@ -1,0 +1,55 @@
+name: CI — Build Engine, spirv-val, Selftest, Cross-Lang & Lean 4 Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Vulkan SDK headers, glslangValidator and spirv-val
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan-dev glslang-tools spirv-tools g++
+      - name: Validate all Vulkan 1.4 GLSL compute shaders & committed SPIR-V binaries
+        run: |
+          for f in shaders/*.comp; do
+            echo "Compiling $f ..."
+            glslangValidator -V "$f" -o /tmp/test_shader.spv
+            spirv-val /tmp/test_shader.spv
+          done
+          for spv in shaders/*.spv; do
+            echo "Validating committed $spv ..."
+            spirv-val "$spv"
+          done
+      - name: Compile C++20 Vulkan 1.4 Engine & Run Binary --selftest
+        run: |
+          g++ -O3 -fopenmp -std=c++20 engine/dipolar_e8_chat_vulkan.cpp -lvulkan -o /tmp/dipolar_e8_chat
+          /tmp/dipolar_e8_chat --selftest
+      - name: Run Python Verifiers, Doctor & Cross-Language Contract Check
+        run: |
+          python3 python/dipolar_llm_kernels.py
+          python3 scripts/verify_lean_shader_golden.py
+          python3 dipolar_llm.py doctor
+          python3 dipolar_llm.py verify --no-lean
+      - name: Audit canonical Apache-2.0 LICENSE, NOTICE, results/index.json & CSVs
+        run: |
+          test $(wc -c < LICENSE) -gt 10000
+          grep -q "END OF TERMS AND CONDITIONS" LICENSE
+          test -s NOTICE
+          test -s benchmarks/results/index.json
+          python3 scripts/verify_benchmark_csv.py benchmarks/results/vulkan_llm_kernels.csv
+          test -s benchmarks/results/vulkan_dense_bpw_e8_gemma4.csv
+          test -s benchmarks/results/gemma4_30layer_cascade.csv
+          test -s benchmarks/results/qwen25_full_model_perplexity.csv
+          test -s benchmarks/eval_corpus_2k.txt
+      - name: Audit all 31 Lean 4 declarations (30 theorems + 1 lemma, 0 sorry)
+        run: |
+          ! grep -rnE "\b(sorry|admit|axiom|native_decide)\b" lean_project/DipolarLLMKernels*
+          COUNT=$(grep -rnE "^\s*(theorem|lemma)\s+" lean_project/DipolarLLMKernels/ | wc -l)
+          echo "Lean 4 declarations found: $COUNT"
+          test "$COUNT" -eq 31

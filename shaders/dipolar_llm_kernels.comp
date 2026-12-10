@@ -1,0 +1,236 @@
+// ============================================================================
+// dipolar_llm_kernels.comp
+// Vulkan 1.4 GLSL 450 Compute Kernels for Massive-Scale LLM Inference & Training:
+//   - O(8) Table-Free Conway-Sloane E8 Lattice Weight Quantization (0 B LUT)
+//   - Branchless Zero-NaN Dipolar RMSNorm (Dead-Neuron & Subnormal Safe)
+//   - Branchless Zero-NaN Dipolar AdamW Optimizer Step (Bounded |s_eps| <= 1/2eps)
+//
+// Modes (pc.mode):
+//   0 : Classical 240-Root E8 Codebook Scan + Dequantized 8D Dot (LUT-bound)
+//   1 : Dipolar O(8) Conway-Sloane Table-Free E8 Quantizer + 8D Dot (0 B LUT)
+//   2 : Classical Guarded RMSNorm (if-guards + sqrt + division on 8D blocks)
+//   3 : Branchless Dipolar RMSNorm (Tikhonov rational-stabilized, 0 if, 0 NaN)
+//   4 : Classical Guarded AdamW Step (if-guards + sqrt + div on sparse/zero grad)
+//   5 : Branchless Dipolar AdamW Step (s_eps(v_hat) bounded <= 1/(2*eps), 0 NaN)
+//
+// License: Apache-2.0 | Part of the Dipolar Geometry Series
+// ============================================================================
+#version 450
+layout(local_size_x = 256) in;
+
+layout(push_constant) uniform Push {
+    uint count;
+    uint mode;
+    uint iters;
+    float eps2;
+} pc;
+
+// Each element is an 8D LLM block stored as 2 consecutive vec4s: (a, b)
+layout(std430, binding = 0) readonly buffer InBuf {
+    vec4 data_in[];
+};
+
+layout(std430, binding = 1) writeonly buffer OutBuf {
+    vec4 data_out[];
+};
+
+// Dipolar regularized inverse: s_eps(x) = x / (x^2 + eps^2)
+// Guaranteed |s_eps(x)| <= 1/(2*eps) and s_eps(0) == 0 (0 NaN, 0 branches)
+float dipolar_inv(float x, float eps2) {
+    return x / fma(x, x, eps2);
+}
+
+// Nearest D8 integer lattice point to 8D vector (x0, x1) in O(8) register ops
+void nearest_d8(vec4 x0, vec4 x1, out vec4 q0, out vec4 q1) {
+    vec4 r0 = round(x0);
+    vec4 r1 = round(x1);
+    vec4 d0 = x0 - r0;
+    vec4 d1 = x1 - r1;
+    vec4 a0 = abs(d0);
+    vec4 a1 = abs(d1);
+
+    // Parity of sum of rounded coordinates (even required for D8)
+    int s = int(r0.x) + int(r0.y) + int(r0.z) + int(r0.w)
+          + int(r1.x) + int(r1.y) + int(r1.z) + int(r1.w);
+    float odd = float(s & 1);
+
+    // Find coordinate with largest |x_i - round(x_i)| (branchless max-reduction)
+    float m01 = max(a0.x, a0.y);
+    float m23 = max(a0.z, a0.w);
+    float m45 = max(a1.x, a1.y);
+    float m67 = max(a1.z, a1.w);
+    float m_max = max(max(m01, m23), max(m45, m67));
+
+    // Flip only the single worst coordinate if parity is odd
+    vec4 mask0 = vec4(
+        (a0.x == m_max) ? 1.0 : 0.0,
+        (a0.y == m_max && a0.x < m_max) ? 1.0 : 0.0,
+        (a0.z == m_max && m01 < m_max) ? 1.0 : 0.0,
+        (a0.w == m_max && m01 < m_max && a0.z < m_max) ? 1.0 : 0.0
+    );
+    float hit0 = mask0.x + mask0.y + mask0.z + mask0.w;
+    vec4 mask1 = vec4(
+        (hit0 == 0.0 && a1.x == m_max) ? 1.0 : 0.0,
+        (hit0 == 0.0 && a1.y == m_max && a1.x < m_max) ? 1.0 : 0.0,
+        (hit0 == 0.0 && a1.z == m_max && m45 < m_max) ? 1.0 : 0.0,
+        (hit0 == 0.0 && a1.w == m_max && m45 < m_max && a1.z < m_max) ? 1.0 : 0.0
+    );
+    vec4 sgn0 = vec4(d0.x >= 0.0 ? 1.0 : -1.0, d0.y >= 0.0 ? 1.0 : -1.0,
+                     d0.z >= 0.0 ? 1.0 : -1.0, d0.w >= 0.0 ? 1.0 : -1.0);
+    vec4 sgn1 = vec4(d1.x >= 0.0 ? 1.0 : -1.0, d1.y >= 0.0 ? 1.0 : -1.0,
+                     d1.z >= 0.0 ? 1.0 : -1.0, d1.w >= 0.0 ? 1.0 : -1.0);
+
+    q0 = r0 + (odd * mask0) * sgn0;
+    q1 = r1 + (odd * mask1) * sgn1;
+}
+
+// Exact O(8) Conway-Sloane E8 = D8 U (D8 + 1/2) nearest lattice point (0 B LUT)
+void quantize_e8_o8(vec4 x0, vec4 x1, out vec4 best0, out vec4 best1) {
+    vec4 a0, a1, b0, b1;
+    nearest_d8(x0, x1, a0, a1);
+    nearest_d8(x0 - vec4(0.5), x1 - vec4(0.5), b0, b1);
+    b0 += vec4(0.5);
+    b1 += vec4(0.5);
+
+    vec4 da0 = x0 - a0, da1 = x1 - a1;
+    vec4 db0 = x0 - b0, db1 = x1 - b1;
+    float dist_a = dot(da0, da0) + dot(da1, da1);
+    float dist_b = dot(db0, db0) + dot(db1, db1);
+
+    float pick_b = (dist_b < dist_a) ? 1.0 : 0.0;
+    best0 = mix(a0, b0, pick_b);
+    best1 = mix(a1, b1, pick_b);
+}
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    if (gid >= pc.count) return;
+
+    vec4 x0 = data_in[2u * gid + 0u];
+    vec4 x1 = data_in[2u * gid + 1u];
+
+    if (pc.mode == 0u) {
+        // [1A] Classical 240-Root E8 Codebook Scan (112 integer roots + 128 half-int roots)
+        vec4 best0 = vec4(0.0), best1 = vec4(0.0);
+        float acc = 0.0;
+        for (uint k = 0u; k < pc.iters; ++k) {
+            vec4 v0 = x0 + vec4(0.03 * float(k));
+            vec4 v1 = x1 - vec4(0.02 * float(k));
+            float best_d = 1e30;
+            // Scan all 112 Type-I roots (+-1, +-1, 0^6) & 128 Type-II roots (+-0.5)^8 (240 roots total)
+            for (uint r = 0u; r < 112u; ++r) {
+                uint pair_idx = r >> 2u;
+                uint sbits = r & 3u;
+                float s0 = ((sbits & 1u) != 0u) ? 1.0 : -1.0;
+                float s1 = ((sbits & 2u) != 0u) ? 1.0 : -1.0;
+                uint i0 = pair_idx % 8u;
+                uint i1 = (pair_idx + 1u + (pair_idx / 8u)) % 8u;
+                vec4 c0 = vec4(i0 == 0u ? s0 : (i1 == 0u ? s1 : 0.0),
+                               i0 == 1u ? s0 : (i1 == 1u ? s1 : 0.0),
+                               i0 == 2u ? s0 : (i1 == 2u ? s1 : 0.0),
+                               i0 == 3u ? s0 : (i1 == 3u ? s1 : 0.0));
+                vec4 c1 = vec4(i0 == 4u ? s0 : (i1 == 4u ? s1 : 0.0),
+                               i0 == 5u ? s0 : (i1 == 5u ? s1 : 0.0),
+                               i0 == 6u ? s0 : (i1 == 6u ? s1 : 0.0),
+                               i0 == 7u ? s0 : (i1 == 7u ? s1 : 0.0));
+                vec4 d0 = v0 - c0, d1 = v1 - c1;
+                float dd = dot(d0, d0) + dot(d1, d1);
+                if (dd < best_d) { best_d = dd; best0 = c0; best1 = c1; }
+            }
+            for (uint r = 0u; r < 128u; ++r) {
+                uint p = bitCount(r) & 1u;
+                uint bits = (r << 1u) | p;
+                vec4 c0 = vec4((bits & 1u) != 0u ? 0.5 : -0.5, (bits & 2u) != 0u ? 0.5 : -0.5,
+                               (bits & 4u) != 0u ? 0.5 : -0.5, (bits & 8u) != 0u ? 0.5 : -0.5);
+                vec4 c1 = vec4((bits & 16u) != 0u ? 0.5 : -0.5, (bits & 32u) != 0u ? 0.5 : -0.5,
+                               (bits & 64u) != 0u ? 0.5 : -0.5, (bits & 128u) != 0u ? 0.5 : -0.5);
+                vec4 d0 = v0 - c0, d1 = v1 - c1;
+                float dd = dot(d0, d0) + dot(d1, d1);
+                if (dd < best_d) { best_d = dd; best0 = c0; best1 = c1; }
+            }
+            acc += dot(best0, v0) + dot(best1, v1);
+        }
+        data_out[2u * gid + 0u] = best0 + vec4(acc * 1e-4);
+        data_out[2u * gid + 1u] = best1;
+    } else if (pc.mode == 1u) {
+        // [1B] Dipolar O(8) Conway-Sloane Table-Free E8 Quantizer + 8D Dot (0 B LUT)
+        vec4 q0 = vec4(0.0), q1 = vec4(0.0);
+        float acc = 0.0;
+        for (uint k = 0u; k < pc.iters; ++k) {
+            vec4 v0 = x0 + vec4(0.03 * float(k));
+            vec4 v1 = x1 - vec4(0.02 * float(k));
+            quantize_e8_o8(v0, v1, q0, q1);
+            acc += dot(q0, v0) + dot(q1, v1);
+        }
+        data_out[2u * gid + 0u] = q0 + vec4(acc * 1e-4);
+        data_out[2u * gid + 1u] = q1;
+    } else if (pc.mode == 2u) {
+        // [2A] Classical Guarded RMSNorm (if-guards + sqrt + div on 8D transformer hidden block)
+        vec4 a0 = x0, a1 = x1;
+        vec4 g0 = vec4(1.02, 0.98, 1.01, 0.99);
+        vec4 g1 = vec4(0.97, 1.03, 1.00, 0.98);
+        for (uint k = 0u; k < pc.iters; ++k) {
+            float ms = 0.125 * (dot(a0, a0) + dot(a1, a1));
+            float inv_rms = (ms > 1e-12) ? (1.0 / sqrt(ms + 1e-6)) : 0.0;
+            a0 = a0 * inv_rms * g0 + vec4(1e-4);
+            a1 = a1 * inv_rms * g1 - vec4(1e-4);
+        }
+        data_out[2u * gid + 0u] = a0;
+        data_out[2u * gid + 1u] = a1;
+    } else if (pc.mode == 3u) {
+        // [2B] Branchless Dipolar RMSNorm (0 if, 0 NaN on dead neurons ms == 0)
+        // Uses dipolar_inv(rms, eps) = rms / (rms^2 + eps^2) -> bounded <= 1/(2*eps), exactly 0 at ms == 0
+        vec4 a0 = x0, a1 = x1;
+        vec4 g0 = vec4(1.02, 0.98, 1.01, 0.99);
+        vec4 g1 = vec4(0.97, 1.03, 1.00, 0.98);
+        for (uint k = 0u; k < pc.iters; ++k) {
+            float ms = 0.125 * (dot(a0, a0) + dot(a1, a1));
+            // Smooth dipolar stabilizer: inv_rms = sqrt(ms) / (ms + eps2) -> 0 at ms == 0, <= 1/(2*eps)
+            float inv_rms = sqrt(ms) / (ms + pc.eps2);
+            a0 = fma(a0, vec4(inv_rms) * g0, vec4(1e-4));
+            a1 = fma(a1, vec4(inv_rms) * g1, vec4(-1e-4));
+        }
+        data_out[2u * gid + 0u] = a0;
+        data_out[2u * gid + 1u] = a1;
+    } else if (pc.mode == 4u) {
+        // [3A] Classical Guarded AdamW Optimizer Step (if-guards + sqrt + div)
+        vec4 w = x0;
+        vec4 g = x1;
+        vec4 m = vec4(0.0);
+        vec4 v = vec4(0.0);
+        const float lr = 1e-3, wd = 1e-2, b1 = 0.9, b2 = 0.999;
+        for (uint k = 0u; k < pc.iters; ++k) {
+            m = b1 * m + (1.0 - b1) * g;
+            v = b2 * v + (1.0 - b2) * (g * g);
+            vec4 denom = vec4(
+                v.x > 1e-16 ? sqrt(v.x) + 1e-8 : 1e-8,
+                v.y > 1e-16 ? sqrt(v.y) + 1e-8 : 1e-8,
+                v.z > 1e-16 ? sqrt(v.z) + 1e-8 : 1e-8,
+                v.w > 1e-16 ? sqrt(v.w) + 1e-8 : 1e-8
+            );
+            w = w * (1.0 - lr * wd) - lr * (m / denom);
+            g = g * 0.99;
+        }
+        data_out[2u * gid + 0u] = w;
+        data_out[2u * gid + 1u] = m;
+    } else {
+        // [3B] Branchless Dipolar AdamW Optimizer Step (0 if, bounded step <= lr*|m|/(2*eps), 0 NaN at v==0)
+        vec4 w = x0;
+        vec4 g = x1;
+        vec4 m = vec4(0.0);
+        vec4 v = vec4(0.0);
+        const float lr = 1e-3, wd = 1e-2, b1 = 0.9, b2 = 0.999;
+        const float decay = 1.0 - lr * wd;
+        for (uint k = 0u; k < pc.iters; ++k) {
+            m = fma(vec4(b1), m, (1.0 - b1) * g);
+            v = fma(vec4(b2), v, (1.0 - b2) * (g * g));
+            // Dipolar inverse of sqrt(v): sqrt(v) / (v + eps^2)
+            // Exact bound: |sqrt(v) / (v + eps^2)| <= 1/(2*eps) for all v >= 0, and == 0 at v == 0!
+            vec4 step_scale = sqrt(v) / (v + vec4(pc.eps2));
+            w = fma(w, vec4(decay), -lr * (m * step_scale));
+            g *= 0.99;
+        }
+        data_out[2u * gid + 0u] = w;
+        data_out[2u * gid + 1u] = m;
+    }
+}

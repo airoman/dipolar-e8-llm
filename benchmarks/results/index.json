@@ -1,0 +1,92 @@
+{
+  "repository": "https://github.com/airoman/dipolar-e8-llm",
+  "version": "1.0.0",
+  "date": "2026-12-11",
+  "entries": [
+    {
+      "id": "ppl_fp32_ref",
+      "value": 20.9046,
+      "unit": "perplexity",
+      "model": "Qwen2.5-0.5B-Instruct (24 layers, Q8_0 reference)",
+      "corpus": "benchmarks/eval_corpus_2k.txt (2,257 tokens, 2,252 evaluated predictions, chunk=512)",
+      "source": "benchmarks/results/qwen25_full_model_perplexity.csv",
+      "command": "dipolar-llm ppl --corpus benchmarks/eval_corpus_2k.txt"
+    },
+    {
+      "id": "ppl_e8_3625_vs_q3_style",
+      "value": 89.9159,
+      "baseline_value": 128.008,
+      "delta_pct": -29.8,
+      "baseline_label": "Q3_0-style (block-32 symmetric, FP16 scale, qmax=3)",
+      "unit": "perplexity",
+      "source": "benchmarks/results/qwen25_full_model_perplexity.csv",
+      "command": "dipolar-llm ppl --corpus benchmarks/eval_corpus_2k.txt"
+    },
+    {
+      "id": "ppl_e8_4625_vs_q4_style",
+      "value": 26.8425,
+      "baseline_value": 25.697,
+      "delta_pct": 4.5,
+      "baseline_label": "Q4_0-style (block-32 symmetric, FP16 scale, qmax=7)",
+      "unit": "perplexity",
+      "source": "benchmarks/results/qwen25_full_model_perplexity.csv",
+      "command": "dipolar-llm ppl --corpus benchmarks/eval_corpus_2k.txt"
+    },
+    {
+      "id": "live_chat_amd_igpu_4625",
+      "value": 21.25,
+      "unit": "tok/s",
+      "protocol": "Qwen2.5-0.5B-Instruct, 4.625 bpw, 197.29 MB active weight VRAM, 37-token prompt, 47-token greedy decode, OpenMP LM head, 0 NaN (~17 tok/s on short 8-token bursts)",
+      "device": "AMD Radeon(TM) Graphics (2-CU integrated iGPU, Vulkan 1.4)",
+      "command": "dipolar-llm chat --gpu 1 --bits 4"
+    },
+    {
+      "id": "live_chat_rtx5060ti_4625",
+      "value": 34.19,
+      "unit": "tok/s",
+      "protocol": "Qwen2.5-0.5B-Instruct, 4.625 bpw, 197.29 MB active weight VRAM, 37-token prompt, 47-token greedy decode (identical greedy token IDs to AMD iGPU), 0 NaN",
+      "device": "NVIDIA GeForce RTX 5060 Ti (16 GB GDDR7, Vulkan 1.4)",
+      "command": "dipolar-llm chat --gpu 0 --bits 4"
+    },
+    {
+      "id": "gemma4_dense_gemv_rtx5060ti_4625",
+      "value": 1256.0,
+      "physical_bw_gbs": 181.6,
+      "unit": "GB/s effective FP32",
+      "layer": "Gemma-4-26B-A4B blk.29.attn_output (2816x8192)",
+      "source": "benchmarks/results/vulkan_dense_bpw_e8_gemma4.csv",
+      "command": "dipolar-llm bench-ollama"
+    },
+    {
+      "id": "gemma4_dense_gemv_amd_igpu_4625",
+      "value": 90.0,
+      "physical_bw_gbs": 13.0,
+      "unit": "GB/s effective FP32",
+      "layer": "Gemma-4-26B-A4B blk.29.ffn_gate (2112x2816)",
+      "source": "benchmarks/results/vulkan_dense_bpw_e8_gemma4.csv",
+      "command": "dipolar-llm bench-ollama"
+    },
+    {
+      "id": "gemma4_30layer_cascade_2625_kl",
+      "value": -24.9,
+      "final_cascade_kl_delta_pct": -20.6,
+      "unit": "percent KL reduction vs Q2_0-style",
+      "source": "benchmarks/results/gemma4_30layer_cascade.csv",
+      "command": "dipolar-llm cascade"
+    },
+    {
+      "id": "isolated_e8_vs_240root_scan_rtx",
+      "value": 13.941,
+      "unit": "speedup vs 240-root brute-force codebook scan",
+      "source": "benchmarks/results/vulkan_llm_kernels.csv",
+      "command": "python scripts/verify_benchmark_csv.py benchmarks/results/vulkan_llm_kernels.csv"
+    },
+    {
+      "id": "lean4_declarations",
+      "value": 31,
+      "breakdown": "30 theorems + 1 helper lemma (int_sq_sub_even), 0 sorry, 10 SAT/LRAT bv_decide",
+      "source": "lean_project/DipolarLLMKernels/",
+      "command": "dipolar-llm verify"
+    }
+  ]
+}

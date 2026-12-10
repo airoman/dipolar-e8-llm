@@ -1,0 +1,70 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsthm,booktabs,hyperref,geometry}
+\geometry{margin=2.2cm}
+
+\title{LUT-Free Dense $E_8$ Lattice Quantization (2.625--4.625\,bpw) and Branchless Zero-\texttt{NaN} Transformer Kernels on Multi-GPU Vulkan 1.4 and Apple Metal: End-to-End Inference and 31 Lean 4 Declarations}
+\author{Mariano Mart\'in Ram\'irez Tamayo (\texttt{airoman})\\
+Independent Researcher (Computer Engineering studies, UAM Azcapotzalco, Mexico)\\
+ORCID: \href{https://orcid.org/0009-0005-6194-1845}{0009-0005-6194-1845}}
+\date{December 2026 (v1.0.0)}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We present an open, hardware-portable, lookup-table-free (\texttt{0 B LUT}) dense $E_8$ lattice quantization and inference stack for Large Language Models (LLMs) targeting Vulkan 1.4, Apple Silicon Metal, CUDA/C++20, and WebGPU, paired with \textbf{31 machine-checked Lean 4 declarations (\texttt{30 theorems + 1 lemma}, \texttt{v4.36.0}, \texttt{0 sorry})} (including 10 SAT/LRAT \texttt{bv\_decide} certificates over an executable specification of the layout) and deterministic golden cross-validation (\texttt{verify\_lean\_shader\_golden.py}). Using a 64-weight SoA $E_8$ superblock (\texttt{2xFP16} shared scales + 8-bit coset mask + packed 4/3/2-bit payloads), we achieve exact physical VRAM footprints of \textbf{4.625\,bpw} ($6.9\times$), \textbf{3.625\,bpw} ($8.8\times$), and \textbf{2.625\,bpw} ($12.2\times$) with \texttt{0 NaN}. In isolated benchmarks, Conway--Sloane's $O(8)$ decoder achieves $13.941\times$ speedup on RTX 5060 Ti over a \textbf{240-root brute-force codebook scan} ($-14.65\%$ 8D Gaussian MSE). On real \texttt{Q8\_0} layers of \texttt{Gemma-4-26B-A4B-it}, our zero-spill Vulkan 1.4 GEMV sustains \textbf{1,256\,GB/s} effective on RTX 5060 Ti and \textbf{90.0\,GB/s} on an integrated 2-CU AMD Radeon iGPU while cutting L2 error by $-8.0\%$ to $-15.6\%$ and Softmax KL by up to $-57.1\%$ vs.\ \texttt{Q4\_0-style/Q3\_0-style/Q2\_0-style}. Across a 30-layer real \texttt{Gemma-4-26B} cascade (\texttt{blk.0}--\texttt{blk.29}, 178.4M weights), Dense $E_8$ \texttt{2.625\,bpw} cuts 30-layer mean KL by $-24.9\%$ and final cascade KL by $-20.6\%$ vs.\ \texttt{Q2\_0}. Finally, an end-to-end 24-layer Vulkan 1.4 chat engine runs \texttt{Qwen2.5-0.5B-Instruct} live at \textbf{21.25\,tok/s} on the 2-CU AMD iGPU (\texttt{197.29\,MB} VRAM, 37-tok prompt, 47-tok greedy decode; \textbf{34.19\,tok/s} on RTX 5060 Ti). On a 2,252-token multi-topic encyclopedic corpus (\texttt{eval\_corpus\_2k.txt}), \texttt{E8 3.625\,bpw} cuts full-model perplexity by \textbf{-29.8\%} vs.\ \texttt{Q3\_0} (\texttt{89.92} vs.\ \texttt{128.01}; \texttt{FP32 = 20.91}), while \texttt{E8 4.625\,bpw} (\texttt{26.84}) trails \texttt{Q4\_0} (\texttt{25.70}) without \texttt{FWHT-8}.
+\end{abstract}
+
+\section{Formal Lean 4 Verification (31 Declarations: 30 Theorems + 1 Lemma, \texttt{0 sorry})}
+All 31 declarations are verified in Lean 4 (\texttt{v4.36.0}) across three modules using standard axioms only (verifying an executable specification of the layout, not SPIR-V compiler refinement, bridged by \texttt{verify\_lean\_shader\_golden.py}):
+\begin{enumerate}
+\item \texttt{NormalizationAndE8Invariants.lean} (8 theorems + 1 helper lemma \texttt{int\_sq\_sub\_even}): Sharp global bound $0 \le \frac{\sqrt{\mathrm{ms}}}{\mathrm{ms}+\varepsilon^2} \le \frac{1}{2\varepsilon}$ with saturation witness at $\mathrm{ms}=\varepsilon^2$, bounded \texttt{dipolarAdamWStep}, $D_8$/$E_8$ even-norm parity, and minimum shell $\ge 2$.
+\item \texttt{TransformerRoPEAndSoftmaxInvariants.lean} (7 theorems): Exact 2D RoPE isometry, trig-free Rational Cayley RoPE, FWHT-2/FWHT-4 orthogonal energy scaling, Softmax shift invariance and simplex validity, and analytical \texttt{HasDerivAt} of \texttt{dipolarRMSNorm}.
+\item \texttt{E8PackingAndBitInvariants.lean} (15 theorems): Covering radius inequality $1 < 8\cdot(1/2)^2$, zero-byte coset-sign bijection, \textbf{10 SAT/LRAT \texttt{bv\_decide} certificates} (lossless $8\times4$, $8\times3$, $8\times2$, dense $16\times2$-bit word, 4-superblock coset byte, \textbf{3-bit cross-word straddling lanes \texttt{w10}/\texttt{w21}}, lane isolation, parity flip, Llama-3 block indexing, KV-cache bounds), strict perplexity monotonicity, and exact VRAM scaling ($<1/12$ of FP32 at \texttt{2.625\,bpw}).
+\end{enumerate}
+
+\section{Multi-GPU Vulkan 1.4 Benchmarks on Real \texttt{Gemma-4-26B-A4B}}
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{llrrrrll}
+\toprule
+GPU & Layer & bpw & FP32 & Dense $E_8$ & Eff.\ BW & RelErr vs.\ Scalar & Softmax KL \\
+\midrule
+RTX 5060 Ti & \texttt{blk.29.attn\_output} & 4.625 & 0.250\,ms & \textbf{0.073\,ms} & \textbf{1,256\,GB/s} & $-9.8\%$ & $-25.9\%$ \\
+RTX 5060 Ti & \texttt{blk.29.attn\_q} & 4.625 & 0.128\,ms & \textbf{0.038\,ms} & \textbf{1,210\,GB/s} & $-10.0\%$ & $-33.3\%$ \\
+RTX 5060 Ti & \texttt{blk.29.attn\_q} & 2.625 & 0.128\,ms & \textbf{0.067\,ms} & \textbf{687\,GB/s} & $-13.6\%$ & $-53.0\%$ \\
+AMD iGPU & \texttt{blk.29.ffn\_gate} & 4.625 & 0.899\,ms & \textbf{0.264\,ms} & \textbf{90.0\,GB/s} & $-8.0\%$ & $-7.3\%$ \\
+AMD iGPU & \texttt{blk.29.attn\_q} & 2.625 & 2.178\,ms & \textbf{0.552\,ms} & \textbf{84.0\,GB/s} & $-13.5\%$ & $-53.5\%$ \\
+\bottomrule
+\end{tabular}
+\caption{Measured \texttt{vkCmdWriteTimestamp} Dense $E_8$ GEMV latency on real \texttt{Q8\_0} \texttt{Gemma-4-26B-A4B} layers (\texttt{0 B LUT}, \texttt{0 NaN}).}
+\end{table}
+
+\section{30-Layer Cascade, Live AMD iGPU Chat \& Full-Model Perplexity}
+\begin{itemize}
+\item \textbf{30-Layer \texttt{Gemma-4-26B} Residual Cascade (\texttt{blk.0}--\texttt{blk.29}, 178.4M weights):} Dense $E_8$ \texttt{2.625\,bpw} reduces 30-layer mean KL by $-24.9\%$ and final cascade KL by $-20.6\%$ (\texttt{CosSim 0.7705} vs.\ \texttt{0.7039} for \texttt{Q2\_0}); at \texttt{3.625\,bpw}, $E_8$ wins every metric ($-10.4\%$ cascade KL).
+\item \textbf{Live End-to-End Chat (\texttt{Qwen2.5-0.5B-Instruct}, 24 layers):} \textbf{21.25\,tok/s} at \texttt{4.625\,bpw} (\texttt{197.29\,MB} VRAM) and \textbf{16.32\,tok/s} at \texttt{3.625\,bpw} (\texttt{154.63\,MB} VRAM) on an integrated 2-CU AMD Radeon iGPU (\texttt{0 NaN}), matching RTX 5060 Ti (\textbf{34.19\,tok/s}) bit-for-bit.
+\item \textbf{Exact 24-Layer Perplexity (2,252 Encyclopedic Tokens, \texttt{qwen25\_full\_model\_perplexity.csv}):} \texttt{FP32 = 20.91}; \texttt{E8 3.625\,bpw = 89.92} beats \texttt{Q3\_0 = 128.01} (\textbf{-29.8\%}); \texttt{E8 4.625\,bpw = 26.84} vs.\ \texttt{Q4\_0 = 25.70} ($+4.5\%$). At raw 2-bit without Hadamard (\texttt{FWHT-8}) pre-rotation, both \texttt{E8} and \texttt{Q2\_0} collapse on tiny \texttt{0.5B} outlier-heavy layers (confirming the need for fused \texttt{FWHT-8} in \texttt{v1.1.0}).
+\item \textbf{Native Apple Silicon Metal:} \texttt{shaders/dipolar\_e8\_dense\_gemv.metal} and \texttt{engine/bench\_metal\_macmini.mm} implement zero-threadgroup-memory \texttt{simd\_sum} Dense $E_8$ GEMV directly for Mac Mini M1--M4 without MoltenVK.
+\end{itemize}
+
+\begin{thebibliography}{14}
+\bibitem{conway1982} J. H. Conway and N. J. A. Sloane, ``Fast Quantizing and Decoding Algorithms for Lattice Quantizers and Codes,'' \emph{IEEE Trans.\ Inf.\ Theory}, 28(2), pp. 227--232, 1982, DOI: \texttt{10.1109/TIT.1982.1056484}.
+\bibitem{conway1999} J. H. Conway and N. J. A. Sloane, \emph{Sphere Packings, Lattices and Groups}, 3rd ed., Grundlehren der mathematischen Wissenschaften 290, Springer-Verlag, 1999.
+\bibitem{viazovska2017} M. S. Viazovska, ``The sphere packing problem in dimension 8,'' \emph{Annals of Mathematics}, 185(3), pp. 991--1015, 2017, DOI: \texttt{10.4007/annals.2017.185.3.7}.
+\bibitem{zhang2019} B. Zhang and R. Sennrich, ``Root Mean Square Layer Normalization,'' \emph{Advances in Neural Information Processing Systems (NeurIPS)}, 2019, arXiv:1910.07467.
+\bibitem{loshchilov2019} I. Loshchilov and F. Hutter, ``Decoupled Weight Decay Regularization,'' \emph{ICLR}, 2019, arXiv:1711.05101.
+\bibitem{su2024} J. Su, M. Ahmed, Y. Lu, S. Pan, W. Bo, and Y. Liu, ``RoFormer: Enhanced Transformer with Rotary Position Embedding,'' \emph{Neurocomputing}, 568, 127063, 2024, DOI: \texttt{10.1016/j.neucom.2023.127063}.
+\bibitem{dao2022} T. Dao, D. Y. Fu, S. Ermon, A. Rudra, and C. R\'e, ``FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness,'' \emph{NeurIPS}, 2022, arXiv:2205.14135.
+\bibitem{frantar2023} E. Frantar, S. Ashkboos, T. Hoefler, and D. Alistarh, ``GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers,'' \emph{ICLR}, 2023, arXiv:2210.17323.
+\bibitem{lin2024} J. Lin et al., ``AWQ: Activation-aware Weight Quantization for LLM Compression and Acceleration,'' \emph{MLSys}, 2024, arXiv:2306.00978.
+\bibitem{tseng2024quip} A. Tseng, J. Chee, Q. Sun, V. Kuleshov, and C. De Sa, ``QuIP\#: Even Better LLM Quantization with Hadamard Incoherence and Lattice Codebooks,'' \emph{ICML}, 2024, arXiv:2402.04396.
+\bibitem{tseng2024qtip} A. Tseng, Q. Sun, D. Hou, and C. De Sa, ``QTIP: Quantization with Trellises and Incoherence Processing,'' \emph{NeurIPS}, 2024, arXiv:2406.11235.
+\bibitem{demoura2021} L. de Moura and S. Ullrich, ``The Lean 4 Theorem Prover and Programming Language,'' \emph{CADE-28}, LNCS 12699, pp. 625--635, 2021, DOI: \texttt{10.1007/978-3-030-79876-5\_37}.
+\bibitem{ramirez2026_06} M. M. Ram\'irez Tamayo, \emph{Dipolar GPU Shaders}, Zenodo, DOI: \texttt{10.5281/zenodo.24964900}, 2026.
+\bibitem{ramirez2026_09} M. M. Ram\'irez Tamayo, \emph{Octonionic Phase Geometry}, Zenodo, DOI: \texttt{10.5281/zenodo.24741411}, 2026.
+\end{thebibliography}
+\end{document}

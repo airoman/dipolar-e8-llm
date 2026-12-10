@@ -1,0 +1,161 @@
+#version 450
+/*
+ * Turbo A + Turbo B Vulkan 1.4 Compute Shader:
+ *   - Turbo A: 32-thread-per-row Coalesced Cooperative GEMV (8 rows per 256-thread workgroup,
+ *              shared-memory tree reduction — saturates both GDDR7 and AMD iGPU DDR5 bandwidth!)
+ *   - Turbo B: Table-Free O(8) E8 Lattice Quantization in 4-bit, 3-bit, AND 2-bit (0 B LUT!)
+ *              with FWHT-8 Hadamard incoherence & zero-byte scale-sign coset encoding.
+ *
+ * Modes:
+ *   0 = Quantize & Pack FWHT-8 + E8 (bits = 2, 3, or 4)
+ *   1 = Coalesced FP32 Baseline GEMV (32 threads/row)
+ *   2 = Coalesced Fused E8 On-The-Fly Dequant GEMV (32 threads/row, 0 B LUT, bits = 2, 3, or 4)
+ */
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) buffer WeightFP32 { float w_fp32[];   }; // [M * K]
+layout(std430, set = 0, binding = 1) buffer WeightE8   { uint  w_packed[]; }; // [M * (K/8)] packed 8 lanes
+layout(std430, set = 0, binding = 2) buffer ScaleBuf   { float w_scale[];  }; // [M * (K/8)] scale (sign = half-coset)
+layout(std430, set = 0, binding = 3) buffer InputX     { float x_in[];     }; // [K]
+layout(std430, set = 0, binding = 4) buffer OutputY    { float y_out[];    }; // [M]
+
+layout(push_constant) uniform PushC {
+    uint  M;
+    uint  K;
+    uint  mode;   // 0=Pack, 1=Coalesced FP32 GEMV, 2=Coalesced E8 GEMV
+    uint  bits;   // 2, 3, or 4
+    float eps2;
+} pc;
+
+shared float s_red[256];
+
+void fwht8(inout float v[8]) {
+    float a, b;
+    for (int i = 0; i < 8; i += 2) { a = v[i]; b = v[i+1]; v[i] = a+b; v[i+1] = a-b; }
+    for (int i = 0; i < 8; i += 4) {
+        a = v[i];   b = v[i+2]; v[i]   = a+b; v[i+2] = a-b;
+        a = v[i+1]; b = v[i+3]; v[i+1] = a+b; v[i+3] = a-b;
+    }
+    for (int i = 0; i < 4; ++i) { a = v[i]; b = v[i+4]; v[i] = (a+b)*0.35355339; v[i+4] = (a-b)*0.35355339; }
+}
+
+// Bounded Conway-Sloane O(8) D8 nearest lattice point strictly inside [qmin, qmax]
+void nearest_d8_bounded(float x[8], float qmin, float qmax, out float q[8], out float d2) {
+    int s = 0;
+    float worst_err = -1.0;
+    int worst_i = 0;
+    float worst_dir = 0.0;
+    for (int i = 0; i < 8; ++i) {
+        float r = clamp(round(x[i]), qmin, qmax);
+        q[i] = r;
+        s += int(r);
+        float diff = x[i] - r;
+        float dir = (diff >= 0.0) ? 1.0 : -1.0;
+        // Ensure parity flip stays within [qmin, qmax]
+        if (r + dir > qmax) dir = -1.0;
+        if (r + dir < qmin) dir = 1.0;
+        float ad = abs(diff);
+        if (ad > worst_err) { worst_err = ad; worst_i = i; worst_dir = dir; }
+    }
+    if ((s & 1) != 0) q[worst_i] += worst_dir;
+    d2 = 0.0;
+    for (int i = 0; i < 8; ++i) { float e = x[i] - q[i]; d2 = fma(e, e, d2); }
+}
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    uint lid = gl_LocalInvocationID.x;
+
+    // -------------------------------------------------------------------------
+    // MODE 0: FWHT-8 + O(8) Table-Free E8 Quantize & Pack (2-bit, 3-bit, 4-bit)
+    // -------------------------------------------------------------------------
+    if (pc.mode == 0u) {
+        uint total_blocks = pc.M * (pc.K >> 3u);
+        if (gid >= total_blocks) return;
+        float v[8];
+        float amax = 1e-7;
+        uint base = gid << 3u;
+        for (int i = 0; i < 8; ++i) v[i] = w_fp32[base + uint(i)];
+        fwht8(v);
+        for (int i = 0; i < 8; ++i) amax = max(amax, abs(v[i]));
+
+        // Signed range for b-bit integer: [-qbias, qbias - 1]
+        float qbias = (pc.bits == 2u) ? 2.0 : ((pc.bits == 3u) ? 4.0 : 8.0);
+        float qmax  = qbias - 1.0;
+        float qmin  = -qbias;
+        // Scale factor tuned for 2-bit/3-bit/4-bit E8 dynamic range
+        float qdiv  = (pc.bits == 2u) ? 1.5 : ((pc.bits == 3u) ? 3.5 : 7.0);
+        float scale = amax / qdiv;
+        float inv_s = 1.0 / scale;
+
+        float xn[8], xh[8];
+        for (int i = 0; i < 8; ++i) { xn[i] = v[i] * inv_s; xh[i] = xn[i] - 0.5; }
+        float q0[8], q1[8], d0, d1;
+        nearest_d8_bounded(xn, qmin, qmax, q0, d0);
+        nearest_d8_bounded(xh, qmin, qmax, q1, d1);
+
+        bool use_half = (d1 < d0);
+        uint mask = (1u << pc.bits) - 1u;
+        uint packed = 0u;
+        for (int i = 0; i < 8; ++i) {
+            int c = int(use_half ? q1[i] : q0[i]);
+            packed |= (uint(c + int(qbias)) & mask) << (uint(i) * pc.bits);
+        }
+        w_packed[gid] = packed;
+        w_scale[gid] = use_half ? -scale : scale;
+        return;
+    }
+
+    // -------------------------------------------------------------------------
+    // TURBO A: 32 threads cooperate per row -> 8 rows per 256-thread workgroup!
+    // -------------------------------------------------------------------------
+    uint lane = lid & 31u;
+    uint sub_row = lid >> 5u;
+    uint row = gl_WorkGroupID.x * 8u + sub_row;
+    float acc = 0.0;
+
+    if (row < pc.M) {
+        if (pc.mode == 1u) {
+            // Coalesced FP32 Baseline GEMV (32 threads/row)
+            uint row_off = row * pc.K;
+            for (uint j = lane; j < pc.K; j += 32u) {
+                acc = fma(w_fp32[row_off + j], x_in[j], acc);
+            }
+        } else {
+            // Coalesced Fused E8 On-The-Fly Dequant GEMV (32 threads/row, 0 B LUT!)
+            uint blocks_per_row = pc.K >> 3u;
+            uint row_blk = row * blocks_per_row;
+            uint mask = (1u << pc.bits) - 1u;
+            int  ibias = (pc.bits == 2u) ? 2 : ((pc.bits == 3u) ? 4 : 8);
+
+            for (uint b = lane; b < blocks_per_row; b += 32u) {
+                uint pk = w_packed[row_blk + b];
+                float sc_raw = w_scale[row_blk + b];
+                float half_off = (sc_raw < 0.0) ? 0.5 : 0.0;
+                float sc = abs(sc_raw);
+                uint xb = b << 3u;
+                float sub = 0.0;
+                for (uint i = 0u; i < 8u; ++i) {
+                    float c = float(int((pk >> (i * pc.bits)) & mask) - ibias) + half_off;
+                    sub = fma(c, x_in[xb + i], sub);
+                }
+                acc = fma(sub, sc, acc);
+            }
+        }
+    }
+
+    // Portable 32-lane tree reduction in shared memory (works on NVIDIA Wave32 & AMD Wave32/64!)
+    s_red[lid] = acc;
+    barrier();
+    if (lane < 16u) s_red[lid] += s_red[lid + 16u];
+    barrier();
+    if (lane < 8u)  s_red[lid] += s_red[lid + 8u];
+    barrier();
+    if (lane < 4u)  s_red[lid] += s_red[lid + 4u];
+    barrier();
+    if (lane < 2u)  s_red[lid] += s_red[lid + 2u];
+    barrier();
+    if (lane == 0u && row < pc.M) {
+        y_out[row] = s_red[lid] + s_red[lid + 1u];
+    }
+}

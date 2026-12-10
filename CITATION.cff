@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use these GPU LLM kernels or Lean 4 proofs, please cite this repository."
+type: software
+title: "Dipolar E8 LLM: LUT-Free Dense E8 Lattice Quantization (Production: 3.625 / 4.625 bpw; Experimental: 2.625 bpw) & Vulkan/Metal Inference (31 Lean 4 Declarations)"
+version: "1.0.0"
+date-released: "2026-12-11"
+license: "Apache-2.0"
+repository-code: "https://github.com/airoman/dipolar-e8-llm"
+authors:
+  - family-names: "Ramírez Tamayo"
+    given-names: "Mariano Martín"
+    affiliation: "Independent Researcher (Computer Engineering studies, Universidad Autónoma Metropolitana (UAM) Azcapotzalco, Mexico)"
+    orcid: "0009-0005-6194-1845"
+keywords:
+  - "llm"
+  - "gpu-kernels"
+  - "e8-lattice"
+  - "quantization"
+  - "rmsnorm"
+  - "adamw"
+  - "vulkan"
+  - "cuda"
+  - "lean4"
+  - "dipolar-geometry"
