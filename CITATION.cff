@@ -5,6 +5,7 @@ title: "Dipolar E8 LLM: LUT-Free Dense E8 Lattice Quantization (Production: 3.62
 version: "1.0.0"
 date-released: "2026-12-11"
 license: "Apache-2.0"
+doi: "10.5281/zenodo.25101767"
 repository-code: "https://github.com/airoman/dipolar-e8-llm"
 authors:
   - family-names: "Ramírez Tamayo"

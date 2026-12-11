@@ -1,5 +1,6 @@
 # Dipolar E8 LLM (`v1.0.0`) — LUT-Free Dense 3.625 / 4.625-Bit $`E_8`$ LLM Engine (Vulkan · Apple Metal · CUDA · WebGPU)
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25101767.svg)](https://doi.org/10.5281/zenodo.25101767)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Lean 4](https://img.shields.io/badge/Lean_4-v4.36.0_·_31_Declarations_(30_Theorems_%2B_1_Lemma)_·_0_sorry-16a34a.svg)](lean_project/DipolarLLMKernels/)
 [![Vulkan 1.4 + Metal](https://img.shields.io/badge/Backends-Vulkan_1.4_%7C_Apple_Metal_%7C_CUDA_%7C_WGSL-dc2626.svg)](shaders/)

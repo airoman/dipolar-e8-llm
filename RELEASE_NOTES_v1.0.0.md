@@ -1,6 +1,8 @@
 ## `dipolar-e8-llm` v1.0.0 — LUT-Free Dense E8 LLM Engine (Vulkan 1.4 · Apple Metal · CUDA · WebGPU)
 
-**Open, hardware-portable `3.625 / 4.625 bpw` $E_8$ lattice LLM quantization and end-to-end Vulkan 1.4 / Apple Metal inference with `0 bytes` of lookup tables (`0 B LUT`), `0 NaN`, and `31` machine-checked Lean 4 declarations (`30 theorems + 1 lemma`, `0 sorry`).**
+**Open, hardware-portable `3.625 / 4.625 bpw` E8 lattice LLM quantization and end-to-end Vulkan 1.4 / Apple Metal inference with `0 bytes` of lookup tables (`0 B LUT`), `0 NaN`, and `31` machine-checked Lean 4 declarations (`30 theorems + 1 lemma`, `0 sorry`).**
+
+**Archived at Zenodo:** [10.5281/zenodo.25101767](https://doi.org/10.5281/zenodo.25101767)
 
 ### Highlights
 - **3-Bit Full-Model Perplexity Win (`-29.8%` vs `Q3_0-style`):** On `2,257` encyclopedic tokens (`2,252` evaluated predictions, `Qwen2.5-0.5B-Instruct`, all 24 layers quantized), Dense $E_8$ `3.625 bpw` achieves **`PPL = 89.92`** vs **`128.01`** for block-32 symmetric `Q3_0-style` (`FP32 = 20.91`, `0 NaN`). *(Transparently: without `FWHT-8`, `E8 4.625 bpw` scores `26.84` vs `25.70` for `Q4_0-style`, and raw `2.625 bpw` is out of scope in `v1.0.0` pending fused `FWHT-8` in `v1.1.0`.)*
