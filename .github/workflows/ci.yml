@@ -46,10 +46,12 @@ jobs:
           test -s benchmarks/results/vulkan_dense_bpw_e8_gemma4.csv
           test -s benchmarks/results/gemma4_30layer_cascade.csv
           test -s benchmarks/results/qwen25_full_model_perplexity.csv
+          test -s benchmarks/results/qwen25_llamacpp_external_ppl.csv
           test -s benchmarks/eval_corpus_2k.txt
-      - name: Audit all 31 Lean 4 declarations (30 theorems + 1 lemma, 0 sorry)
+          test -s engine/dipolar_e8_chat_metal.mm
+      - name: Audit all 35 Lean 4 declarations (34 theorems + 1 lemma, 0 sorry)
         run: |
           ! grep -rnE "\b(sorry|admit|axiom|native_decide)\b" lean_project/DipolarLLMKernels*
           COUNT=$(grep -rnE "^\s*(theorem|lemma)\s+" lean_project/DipolarLLMKernels/ | wc -l)
           echo "Lean 4 declarations found: $COUNT"
-          test "$COUNT" -eq 31
+          test "$COUNT" -eq 35

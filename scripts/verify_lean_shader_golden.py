@@ -52,8 +52,8 @@ def main():
     assert_contains(
         ROOT / "shaders" / "dipolar_e8_dense_gemv.metal",
         [
-            ("4-bit unpack", r"\(pk >> \(i \* 4u\)\) & 0xFu"),
-            ("16x2-bit unpack", r"\(pk >> \(16u \+ i \* 2u\)\) & 3u"),
+            ("4-bit unpack", r"\(pk >> 28u\) & 0xFu"),
+            ("16x2-bit unpack", r"\(pk >> 30u\) & 3u"),
             ("coset byte unpack", r"\(w_coset\[gsb >> 2u\] >> \(\(gsb & 3u\) \* 8u\)\) & 0xFFu"),
             ("3-bit straddle w10", r"\(\(a >> 30u\) \| \(b << 2u\)\) & 7u"),
             ("3-bit straddle w21", r"\(\(b >> 31u\) \| \(c << 1u\)\) & 7u"),
@@ -65,6 +65,15 @@ def main():
             ("C++ 3-bit cross-word pack", r"if \(bo > 29u\) w6\[wi \+ 1u\] \|= \(v >> \(32u - bo\)\)"),
             ("C++ 3-bit cross-word unpack", r"if \(bo > 29u\) v \|= \(w6\[wi \+ 1u\] << \(32u - bo\)\)"),
             ("C++ coset byte", r"pm\.coset\[gsb >> 2u\] \|= \(cmask << \(\(gsb & 3u\) \* 8u\)\)"),
+            ("C++ FWHT-64 exact 1/8 scale", r"\(N == 64u\) \? 0\.125f"),
+        ],
+    )
+    assert_contains(
+        ROOT / "lean_project" / "DipolarLLMKernels" / "TransformerRoPEAndSoftmaxInvariants.lean",
+        [
+            ("Lean 4 FWHT-8 involution", r"theorem\s+fwht8_involution"),
+            ("Lean 4 FWHT-8 RHT inner product", r"theorem\s+fwht8_rht_inner_product_preserving"),
+            ("Lean 4 FWHT-64 spike bound", r"theorem\s+fwht64_single_spike_incoherence"),
         ],
     )
 

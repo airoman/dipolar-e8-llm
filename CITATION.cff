@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use these GPU LLM kernels or Lean 4 proofs, please cite this repository."
 type: software
-title: "Dipolar E8 LLM: LUT-Free Dense E8 Lattice Quantization (Production: 3.625 / 4.625 bpw; Experimental: 2.625 bpw) & Vulkan/Metal Inference (31 Lean 4 Declarations)"
-version: "1.0.0"
+title: "Dipolar E8 LLM: LUT-Free Dense E8 + FWHT-64 Lattice Quantization (Production: 3.625 / 4.625 bpw; Experimental: 2.625 bpw) & Vulkan/Metal Inference (35 Lean 4 Declarations)"
+version: "1.1.0"
 date-released: "2026-12-11"
 license: "Apache-2.0"
 doi: "10.5281/zenodo.25101767"

@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.1.0] — 2026-12-11
+### Added
+- **Block-64 Fast Walsh-Hadamard Incoherence Pre-Rotation (`FWHT-64`, `0 B LUT`, exact `1/8 = 2^-3` scaling):** Fused offline into the 64-weight $E_8$ superblock packer (`pack_dense_e8`) and online into the L1-cached activation vector before Vulkan GEMV dispatch — zero extra VRAM, zero LUTs, zero extra FLOPs inside the GPU weight-streaming inner loop (`--fwht 64|8|0` CLI flag, default `64`).
+- **4-Bit & 3-Bit Full-Model Perplexity Breakthrough (`Qwen2.5-0.5B-Instruct`, `2,257` tokens / `2,252` evaluated predictions):**
+  - **`E8 + FWHT-64` (`4.625 bpw`, `0 B LUT`)** drops from `26.84` → **`24.14`** (`-10.1%` vs `v1.0.0`), flipping 4-bit from a loss into a win over `Q4_0-style` (`25.70`, `-6.0%`), **real mainline `llama.cpp Q4_0 --pure` (`24.79`, `-2.6%`)**, and **real mainline `llama.cpp IQ3_XXS` (`25.42`, `-5.0%`)**.
+  - **`E8 + FWHT-64` (`3.625 bpw`, `0 B LUT`)** drops from `89.92` → **`75.08`** (`-16.5%` vs `v1.0.0`, **`-41.3%`** vs `Q3_0-style` `128.01`).
+  - **`E8 + FWHT-64` (`2.625 bpw`)** drops `4.5×` (`6.74M` → `1.49M`), still requiring Hessian/GPTQ/iMatrix calibration for 0.5B end-to-end chat (transparently documented).
+- **Direct External Mainline `llama.cpp` Perplexity Benchmark (`benchmarks/results/qwen25_llamacpp_external_ppl.csv`):** Apples-to-apples evaluation of real `llama-quantize` GGUFs (`Q4_K_M`, `Q4_0 --pure`, `Q3_K_M`, `IQ3_XXS`, `Q2_K`) on the exact same `2,252` predictions.
+- **Native Apple Silicon Metal End-to-End Chat (`engine/dipolar_e8_chat_metal.mm`) & Coalesced Metal Kernel (`shaders/dipolar_e8_dense_gemv.metal`):** Full zero-copy `MTLResourceStorageModeShared` live chat on macOS (`dipolar-llm chat` auto-selects Metal on Darwin) with batched `Q/K/V` and `Gate/Up` command buffers; unit-stride coalesced `sb = simd_lane` SoA loads + `float4` activation loads + folded `bias_h`; and batched single-`MTLCommandBuffer` hardware GPU timestamp benchmarking (`4096²` + `16384²`) reporting Physical GB/s first.
+- **4 New Machine-Checked Lean 4 Theorems (`35` Declarations Total: `34` Theorems + `1` Lemma, `0 sorry`):** `fwht8_energy_scaling`, `fwht8_involution`, `fwht8_rht_inner_product_preserving` (exact GEMV dot-product invariance for arbitrary Rademacher sign masks), and `fwht64_single_spike_incoherence`.
+
 ## [1.0.0] — 2026-12-11
 ### Added
 - **Dense $E_8$ 64-weight SoA Superblocks (`4.625 / 3.625 bpw` production, `0 B LUT`, `0 NaN`):** Vulkan 1.4 (`shaders/dipolar_e8_dense_bpw.comp`, `shaders/dipolar_e8_dense_gemv.comp`), native Apple Silicon Metal (`shaders/dipolar_e8_dense_gemv.metal`), CUDA (`.cuh`), and WebGPU (`.wgsl`).

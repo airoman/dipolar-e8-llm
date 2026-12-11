@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dipolar-e8-llm"
-version = "1.0.0"
-description = "LUT-Free Dense 2.625/3.625/4.625-bit E8 Lattice LLM Quantization & End-to-End Chat Engine for Vulkan 1.4, Apple Metal, CUDA & WebGPU (31 Lean 4 Declarations, 0 sorry)"
+version = "1.1.0"
+description = "LUT-Free Dense E8 + FWHT-64 LLM Quantization & End-to-End Vulkan 1.4 / Apple Metal Engine — Beats llama.cpp Q4_0 & IQ3_XXS on Qwen2.5-0.5B PPL (35 Lean 4 Declarations, 0 sorry)"
 readme = "README.md"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.9"

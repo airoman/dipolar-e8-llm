@@ -1,17 +1,17 @@
-# Dipolar E8 LLM (`v1.0.0`) — LUT-Free Dense 3.625 / 4.625-Bit $`E_8`$ LLM Engine (Vulkan · Apple Metal · CUDA · WebGPU)
+# Dipolar E8 LLM (`v1.1.0`) — LUT-Free Dense $`E_8`$ + `FWHT-64` LLM Engine (Vulkan · Apple Metal · CUDA · WebGPU)
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25101767.svg)](https://doi.org/10.5281/zenodo.25101767)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Lean 4](https://img.shields.io/badge/Lean_4-v4.36.0_·_31_Declarations_(30_Theorems_%2B_1_Lemma)_·_0_sorry-16a34a.svg)](lean_project/DipolarLLMKernels/)
+[![Lean 4](https://img.shields.io/badge/Lean_4-v4.36.0_·_35_Declarations_(34_Theorems_%2B_1_Lemma)_·_0_sorry-16a34a.svg)](lean_project/DipolarLLMKernels/)
 [![Vulkan 1.4 + Metal](https://img.shields.io/badge/Backends-Vulkan_1.4_%7C_Apple_Metal_%7C_CUDA_%7C_WGSL-dc2626.svg)](shaders/)
-[![Live AMD iGPU Chat](https://img.shields.io/badge/Live_AMD_iGPU_Chat-21.25_tok%2Fs_(4.625_bpw%2C_47--tok_greedy)_·_0_NaN-7c3aed.svg)](engine/dipolar_e8_chat_vulkan.cpp)
+[![Live AMD iGPU Chat](https://img.shields.io/badge/Live_AMD_iGPU_Chat-20.5–21.25_tok%2Fs_(4.625_bpw%2C_FWHT--64)_·_0_NaN-7c3aed.svg)](engine/dipolar_e8_chat_vulkan.cpp)
 
-**End-to-end LUT-free Dense $`E_8`$ lattice LLM inference (`3.625 / 4.625 bpw` production, `0 B LUT`, `0 NaN`) running LIVE on integrated AMD Radeon iGPUs (`21.25 tok/s` sustained 47-token greedy decode on a 2-CU desktop iGPU; `~17 tok/s` on 8-token bursts; `90 GB/s` eff on `Gemma-4-26B`), NVIDIA RTX (`1,256 GB/s` eff, `34.19 tok/s` chat), and native Apple Silicon Metal (Mac Mini M1–M4, `simd_sum` zero-LDS). Cuts full-model perplexity on `2,257` encyclopedic tokens (`2,252` evaluated predictions) by `-29.8%` at `3.625 bpw` vs block-32 symmetric `Q3_0-style` (`89.92` vs `128.01`), backed by 31 machine-checked Lean 4 declarations (`30 theorems + 1 lemma`, `0 sorry`) and cross-language packing verification.**
+**End-to-end LUT-free Dense $`E_8`$ + `FWHT-64` lattice LLM inference (`3.625 / 4.625 bpw` production, `0 B LUT`, `0 NaN`) running LIVE on integrated AMD Radeon iGPUs (`20.49 tok/s` with `FWHT-64` / `21.25 tok/s` raw on a 2-CU desktop iGPU; `90 GB/s` eff on `Gemma-4-26B`), NVIDIA RTX (`1,256 GB/s` eff, `34.19 tok/s` chat), and native Apple Silicon Metal (Mac Mini M1–M4, `simd_sum` zero-LDS). On `Qwen2.5-0.5B-Instruct` (`2,257` tokens / `2,252` evaluated predictions, zero calibration data), `E8 + FWHT-64` (`4.625 bpw`, `0 B LUT`) achieves `PPL = 24.14` — beating real mainline `llama.cpp Q4_0 --pure` (`24.79`, `-2.6%`) and real mainline `llama.cpp IQ3_XXS` (`25.42`, `-5.0%`), while `3.625 bpw` cuts `Q3_0-style` PPL by `-41.3%` (`75.08` vs `128.01`) — backed by 35 machine-checked Lean 4 declarations (`34 theorems + 1 lemma`, `0 sorry`) and cross-language packing verification.**
 
 > **What Is New — and What Is Not:**
-> - **Classical foundations (not claimed as new math):** The $`O(8)`$ table-free decoder is Conway–Sloane (1982); the branchless `RMSNorm`/`AdamW` stabilizer is smooth Tikhonov regularization.
-> - **What this repository contributes:** (1) portable `0 B LUT` 64-weight SoA superblock GPU engineering across Vulkan 1.4 / Apple Metal / CUDA / WGSL, (2) machine-checked `BitVec 32` / $`\mathbb{R}`$ layout contracts in Lean 4 + cross-language verification (`scripts/verify_lean_shader_golden.py`, C++ `--selftest`), and (3) a transparent empirical map of **where $`E_8`$ wins (`3.625 bpw`: `-29.8%` PPL vs `Q3_0-style`) and where it does not (`4.625 bpw` trails `Q4_0-style` by `+4.5%` without `FWHT-8`; `2.625 bpw` is out of scope in `v1.0.0`)**.
-> - **Provenance & Self-Audit:** [`benchmarks/results/index.json`](benchmarks/results/index.json) · [`REPRODUCE.md`](REPRODUCE.md) · [`docs/THREATS_TO_VALIDITY.md`](docs/THREATS_TO_VALIDITY.md) · **[Device Compatibility Calculator](demo/can_my_device_run_this_llm.html)**.
+> - **Classical foundations (not claimed as new math):** The $`O(8)`$ table-free decoder is Conway–Sloane (1982); Hadamard incoherence rotation (`FWHT-64`) follows Walsh–Hadamard / QuIP# principles; the branchless `RMSNorm`/`AdamW` stabilizer is smooth Tikhonov regularization.
+> - **What this repository contributes:** (1) portable `0 B LUT` 64-weight SoA superblock GPU engineering across Vulkan 1.4 / Apple Metal / CUDA / WGSL with zero-overhead L1-cached `FWHT-64` (`1/8 = 2^-3` exact scaling), (2) 35 machine-checked Lean 4 contracts (`BitVec 32`, `FWHT-8/64` GEMV inner-product invariance, `0 NaN` analysis) + cross-language verification (`scripts/verify_lean_shader_golden.py`, C++ `--selftest`), and (3) a transparent empirical map against **real mainline `llama.cpp`** (`Q4_K_M`, `Q4_0 --pure`, `Q3_K_M`, `IQ3_XXS`, `Q2_K`): **`E8 + FWHT-64` (`4.625 bpw`) beats real `llama.cpp Q4_0` (`-2.6%`) and `IQ3_XXS` (`-5.0%`) with `0 B LUT`, while `llama.cpp`'s mixed-precision `Q4_K_M` (`21.69`, `379 MB`) still leads and pure 2-bit (`2.625 bpw`) still requires Hessian/iMatrix calibration on 0.5B models**.
+> - **Provenance & Self-Audit:** [`benchmarks/results/index.json`](benchmarks/results/index.json) · [`benchmarks/results/qwen25_llamacpp_external_ppl.csv`](benchmarks/results/qwen25_llamacpp_external_ppl.csv) · [`REPRODUCE.md`](REPRODUCE.md) · [`docs/THREATS_TO_VALIDITY.md`](docs/THREATS_TO_VALIDITY.md) · **[Device Compatibility Calculator](demo/can_my_device_run_this_llm.html)**.
 
 ![Live End-to-End Vulkan 1.4 Dense E8 Chat on Integrated AMD Radeon iGPU](figures/animations/05_live_amd_igpu_e8_chat.gif)
 
@@ -40,14 +40,18 @@ pip install -e .
 ollama pull qwen2.5:0.5b-instruct-q8_0
 ```
 
-#### Option C: macOS Apple Silicon (Mac Mini / MacBook Air M1 · M2 · M3 · M4 — Zero Vulkan Required)
-*Prerequisites: Xcode Command Line Tools (`xcode-select --install`) and Python 3.9+.*
+#### Option C: macOS Apple Silicon (Mac Mini / MacBook Air M1 · M2 · M3 · M4 — Native Metal, Zero Vulkan Required)
+*Prerequisites: Xcode Command Line Tools (`xcode-select --install`), Python 3.9+, and [Ollama](https://ollama.com/).*
 ```bash
 git clone https://github.com/airoman/dipolar-e8-llm.git
 cd dipolar-e8-llm
 pip install -e .
+ollama pull qwen2.5:0.5b-instruct-q8_0
 
-# Compile & run native Apple Silicon Metal (0 B LUT, hardware simd_sum):
+# 1. Live end-to-end native Apple Silicon Metal chat (FWHT-64 + 0 B LUT, zero-copy Unified Memory):
+dipolar-llm chat --bits 4 --prompt "Explain how Apple Silicon unified memory runs local LLMs."
+
+# 2. Batched Metal GEMV bandwidth benchmark (4096^2 & 16384^2, hardware GPU timestamps, Physical GB/s):
 clang++ -O3 -std=c++20 -fobjc-arc -framework Metal -framework Foundation \
     engine/bench_metal_macmini.mm -o bench_metal_macmini
 ./bench_metal_macmini shaders/dipolar_e8_dense_gemv.metal
@@ -94,7 +98,7 @@ Unlike CUDA-only quantizers (`QuIP#`, `QTIP`, `Marlin`, `AWQ`, `ExLlamaV2`), Dip
 | :--- | :--- | :---: | :---: | :--- | :---: |
 | **AMD Ryzen Desktop iGPU (2-CU)** | Ryzen 7000 / 9000 Series Integrated Radeon | **Vulkan 1.4** | `~14 GB/s` FP32 (`90 GB/s` eff) | **`[Measured]`** `Qwen2.5-0.5B` LIVE @ **`21.25 tok/s`** (`197 MB` VRAM, `0 NaN`); `Gemma-4-26B` layers @ **`3.4×–4.0×`** | **`[Measured]`** |
 | **NVIDIA GeForce RTX (30 / 40 / 50)** | **RTX 5060 Ti** (measured), RTX 3060–5090 | **Vulkan 1.4 / CUDA** | `288–1,792 GB/s` | **`[Measured]`** `1,256 GB/s` eff on `Gemma-4-26B`; **`34.19 tok/s`** live chat on **RTX 5060 Ti** (`0 NaN`) | **`[Measured]`** |
-| **Apple Silicon M1 / M2 (8 GB)** | MacBook Air M1 8 GB, Mac Mini M1/M2 8 GB | **Apple Metal** (`.metal`) | `68–100 GB/s` | `[Projected]` `Llama-3.1-8B` (`3.6 GB` @ 3.625) @ `~13–15 tok/s` (zero SSD swap) | `[Projected]` |
+| **Apple Silicon M1 (8 GB)** | Mac Mini M1 / MacBook Air M1 | **Apple Metal** (`.metal`) | `68 GB/s` peak (**`32.4 GB/s` phys measured** @ `16k²` in `v1.0`; `v1.1` coalesced kernel + native Metal chat) | **`[Measured GEMV]`** `0 NaN`, `4.80 ms` @ `16k²` (`~48%` peak in `v1.0`); conservative `8B @ 3.625 bpw` estimate: `~5–8 tok/s` | **`[Measured M1]`** |
 | **Apple Silicon M3 / M4 (16–24 GB)** | Mac Mini M4 16 GB, MacBook Air/Pro M3/M4 | **Apple Metal** (`.metal`) | `100–120 GB/s` | `[Projected]` `Qwen-2.5-14B` (`6.3 GB` @ 3.625) @ `~15–17 tok/s`; `Gemma-4-26B-A4B` @ `~45 tok/s` | `[Projected]` |
 | **Apple Silicon M1–M4 Pro / Max / Ultra** | Mac Mini M4 Pro (48–64 GB), Mac Studio | **Apple Metal** (`.metal`) | `200–800 GB/s` | `[Projected]` `Qwen-2.5-32B` (`14.5 GB` @ 3.625) @ `~15–35 tok/s`; `Llama-3-70B` (`31.7 GB`) @ `~7–18 tok/s` | `[Projected]` |
 | **AMD Ryzen Mobile & Handheld APUs** | **Radeon 680M / 780M / 890M**, Ryzen AI 9 HX 370, **ROG Ally**, **Legion Go**, **Steam Deck** | **Vulkan 1.4** | `64–120 GB/s` | `[Projected]` `Llama-3-8B` (`3.6 GB` @ 3.625) @ `~17–22 tok/s`; `Gemma-4-26B-A4B` @ `~34 tok/s` | `[Projected]` |
@@ -116,15 +120,24 @@ Unlike CUDA-only quantizers (`QuIP#`, `QTIP`, `Marlin`, `AWQ`, `ExLlamaV2`), Dip
 | **AMD Radeon iGPU** (2-CU integrated, no NVIDIA) | **Dense $`E_8`$ `3.625 bpw`** | **`154.63 MB`** | `16.1 tok/s` | **`16.32 tok/s`** | Coherent structured English (`0 NaN`) |
 | **NVIDIA RTX 5060 Ti** | **Dense $`E_8`$ `4.625 bpw`** | **`197.29 MB`** | `35.0 tok/s` | **`34.19 tok/s`** | **Identical greedy token IDs** to AMD iGPU (`0 NaN`) |
 
-### Exact 24-Layer Full-Model Perplexity on 2,257 Tokens (2,252 Evaluated Predictions) ([`qwen25_full_model_perplexity.csv`](benchmarks/results/qwen25_full_model_perplexity.csv), [`eval_corpus_2k.txt`](benchmarks/eval_corpus_2k.txt))
+### Exact 24-Layer Full-Model Perplexity on 2,257 Tokens (2,252 Evaluated Predictions) — Including Real Mainline `llama.cpp` External Baselines ([`qwen25_full_model_perplexity.csv`](benchmarks/results/qwen25_full_model_perplexity.csv), [`qwen25_llamacpp_external_ppl.csv`](benchmarks/results/qwen25_llamacpp_external_ppl.csv))
 
-| Method | True `bpw` | Mean NLL | Perplexity (PPL ↓) | Non-Finite | Honest Scientific Finding |
-| :--- | :---: | :---: | :---: | :---: | :--- |
-| `FP32` Reference (`Q8_0`) | `32.000` | `3.0400` | `20.91` | `0` | Lossless 24-layer baseline (`chunk = 512`) |
-| **Dense $`E_8`$ `4.625 bpw`** vs `Q4_0-style` *(block-32 symmetric)* | `4.625` vs `4.500` | `3.2900` vs `3.2464` | `26.84` vs `25.70` (`+4.5%`) | `0` | Fluent chat (`21.25 tok/s` AMD iGPU); without `FWHT-8`, `Q4_0-style` edges out `E8` on raw 4-bit PPL |
-| **Dense $`E_8`$ `3.625 bpw`** vs `Q3_0-style` *(block-32 symmetric)* | `3.625` vs `3.500` | **`4.4989`** vs `4.8521` | **`89.92`** vs `128.01` (**`-29.8%`**) | `0` | **Dense $`E_8`$ beats `Q3_0-style` by `-38.1` PPL (`-29.8%`)** across 2,252 predictions with `0 B LUT` |
+| Method | Quantization / LUT | Size / `bpw` | Mean NLL | Perplexity (PPL ↓) | Honest Scientific Finding |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| `FP32` Reference (`Q8_0`) | Lossless 24-layer ref | `32.0 bpw` | `3.0400` | **`20.91`** | Ground-truth baseline (`chunk = 512`, `0 NaN`) |
+| `llama.cpp Q4_K_M` *(external)* | Mixed K-quant (`Q4_K`/`Q6_K`) | `379.4 MB` | `3.0769` | **`21.69`** | Mainline mixed-precision leader (larger file) |
+| `llama.cpp Q3_K_M` *(external)* | Mixed K-quant (`Q3_K`/`Q4_K`/`Q5_K`) | `339.0 MB` | `3.1746` | **`23.92`** | Mixed-precision (`Q3_K_M` is larger than `Q4_0` on 0.5B) |
+| **`dipolar-e8-llm` `E8 + FWHT-64` (`v1.1`)** | **Pure 24-layer $`E_8`$ + `FWHT-64` (`0 B LUT`)** | **`4.625 bpw`** (`197.3 MB` act.) | **`3.1840`** | **`24.14`** | **Beats real `llama.cpp Q4_0 --pure` (`-2.6%`) & `IQ3_XXS` (`-5.0%`) with `0 B LUT` and `0` calibration!** |
+| `llama.cpp Q4_0 --pure` *(external)* | Pure 24-layer `Q4_0` (`0 B LUT`) | `335.8 MB` (`4.50 bpw`) | `3.2105` | `24.79` | Real mainline `llama.cpp` pure 4-bit baseline |
+| `llama.cpp IQ3_XXS` *(external)* | Mixed **LUT** I-quant (`iq3_xxs`/`iq4_nl`/`q5_0`) | `324.6 MB` | `3.2357` | `25.42` | Uses lookup-table grid + upgrades sensitive layers |
+| `Q4_0-style` *(internal symmetric)* | Pure 24-layer block-32 symmetric | `4.500 bpw` | `3.2464` | `25.70` | Internal symmetric 4-bit baseline (`+6.4%` worse than `E8+FWHT-64`) |
+| `E8 Raw` (`v1.0`, no `FWHT-64`) | Pure 24-layer $`E_8`$ (`0 B LUT`) | `4.625 bpw` | `3.2900` | `26.84` | `FWHT-64` cuts `E8` 4-bit PPL by `-10.1%` at ~0% speed cost |
+| `llama.cpp Q2_K` *(external)* | Mixed K-quant (`q2_K`/`q3_K`/`q4_K`) | `322.9 MB` | `3.3054` | `27.26` | Survives on 0.5B only by keeping key layers at 3–4 bit |
+| **`dipolar-e8-llm` `E8 + FWHT-64` (`v1.1`)** | **Pure 24-layer $`E_8`$ + `FWHT-64` (`0 B LUT`)** | **`3.625 bpw`** (`154.6 MB` act.) | **`4.3185`** | **`75.08`** | **Cuts `Q3_0-style` PPL by `-41.3%` (`-16.5%` vs `v1.0`); fluent live iGPU chat @ `16.28 tok/s`** |
+| `E8 Raw` (`v1.0`, no `FWHT-64`) | Pure 24-layer $`E_8`$ (`0 B LUT`) | `3.625 bpw` | `4.4989` | `89.92` | `v1.0.0` baseline (`-29.8%` vs `Q3_0-style`) |
+| `Q3_0-style` *(internal symmetric)* | Pure 24-layer block-32 symmetric | `3.500 bpw` | `4.8521` | `128.01` | Internal symmetric 3-bit baseline |
 
-> **2-Bit (`2.625 bpw`) — Out of Scope in `v1.0.0` (Requires `FWHT-8` in `v1.1.0`):** On `Qwen2.5-0.5B-Instruct` without Hadamard (`FWHT-8`) pre-rotation, both raw `E8 2.625 bpw` (`PPL = 6.74M`) and `Q2_0-style` (`PPL = 3.24M`) collapse end-to-end (recorded transparently in `qwen25_full_model_perplexity.csv`), even though `E8 2.625 bpw` cuts 30-layer cascade KL by `-24.9%` on `Gemma-4-26B`. We keep `2.625 bpw` out of the `v1.0.0` production headline until `FWHT-8` is fused in `v1.1.0`.
+> **2-Bit (`2.625 bpw`) — Honest Status in `v1.1.0`:** `FWHT-64` cuts raw `E8 2.625 bpw` PPL by **4.5×** (`6.74M` → `1.49M`, beating `Q2_0-style` `3.24M` by 2.2×), but pure data-free 2-bit on a tiny `0.5B` model still collapses end-to-end without Hessian/GPTQ/iMatrix calibration (notice `llama.cpp Q2_K` only survives by upgrading critical layers to 3–4 bit). We keep `2.625 bpw` marked experimental until Hessian/iMatrix calibration or larger-model (`7B+`) validation is added.
 
 ---
 

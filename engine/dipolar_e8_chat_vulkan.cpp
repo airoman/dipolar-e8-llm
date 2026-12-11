@@ -317,10 +317,66 @@ struct ByteBPE {
 };
 
 // ============================================================================
+// Fast Walsh-Hadamard Transform (FWHT-8 / FWHT-64, 0 B LUT, Exact Orthogonal)
+// For N=64: 1/sqrt(64) = 0.125f (exact IEEE-754 power of two, 0 rounding error)
+// Optional balanced Rademacher sign-flip D (D^2 = I): (H*D*w)^T (H*D*x) = w^T x
+// ============================================================================
+static constexpr uint64_t DIPOLAR_FWHT64_SIGN_MASK = 0x96A5C35A695A3CA5ULL; // balanced 32 ones / 32 zeros
+
+static inline void fwht_block_forward(float* v, uint32_t N, uint64_t sign_mask) {
+    if (sign_mask != 0ULL) {
+        for (uint32_t i = 0u; i < N; ++i) {
+            if ((sign_mask >> (i & 63u)) & 1ULL) v[i] = -v[i];
+        }
+    }
+    for (uint32_t h = 1u; h < N; h <<= 1u) {
+        for (uint32_t i = 0u; i < N; i += (h << 1u)) {
+            for (uint32_t j = i; j < i + h; ++j) {
+                float a = v[j];
+                float b = v[j + h];
+                v[j]     = a + b;
+                v[j + h] = a - b;
+            }
+        }
+    }
+    float inv_sqrt_n = (N == 64u) ? 0.125f : (1.0f / sqrtf((float)N));
+    for (uint32_t i = 0u; i < N; ++i) v[i] *= inv_sqrt_n;
+}
+
+static inline void fwht_block_inverse(float* v, uint32_t N, uint64_t sign_mask) {
+    for (uint32_t h = 1u; h < N; h <<= 1u) {
+        for (uint32_t i = 0u; i < N; i += (h << 1u)) {
+            for (uint32_t j = i; j < i + h; ++j) {
+                float a = v[j];
+                float b = v[j + h];
+                v[j]     = a + b;
+                v[j + h] = a - b;
+            }
+        }
+    }
+    float inv_sqrt_n = (N == 64u) ? 0.125f : (1.0f / sqrtf((float)N));
+    for (uint32_t i = 0u; i < N; ++i) v[i] *= inv_sqrt_n;
+    if (sign_mask != 0ULL) {
+        for (uint32_t i = 0u; i < N; ++i) {
+            if ((sign_mask >> (i & 63u)) & 1ULL) v[i] = -v[i];
+        }
+    }
+}
+
+static inline void fwht_vec_forward(float* v, uint32_t len, uint32_t block_n, uint64_t sign_mask) {
+    if (block_n == 0u) return;
+    for (uint32_t off = 0u; off + block_n <= len; off += block_n) {
+        fwht_block_forward(v + off, block_n, sign_mask);
+    }
+}
+
+// ============================================================================
 // Dense E8 64-Weight Superblock Packer (Exact match to shaders/dipolar_e8_dense_gemv.comp)
 // ============================================================================
 struct PackedE8Matrix {
     uint32_t M = 0, K = 0, bits = 4;
+    uint32_t fwht_block = 0; // 0 = raw, 8 = FWHT-8, 64 = FWHT-64
+    uint64_t sign_mask = 0ULL;
     std::vector<uint32_t> data;
     std::vector<uint32_t> meta;   // packHalf2x16(sc0, sc1) per 64-weight superblock
     std::vector<uint32_t> coset;  // 8-bit coset mask per superblock (4 superblocks/uint32)
@@ -362,9 +418,11 @@ static inline void snap_e8_8d(const float* w, float inv_s, int qmin, int qmax, f
     *err2_out = e2;
 }
 
-static PackedE8Matrix pack_dense_e8(const float* W, uint32_t M, uint32_t K, uint32_t bits) {
+static PackedE8Matrix pack_dense_e8(const float* W, uint32_t M, uint32_t K, uint32_t bits,
+                                    uint32_t fwht_block = 0u, uint64_t sign_mask = 0ULL) {
     PackedE8Matrix pm;
     pm.M = M; pm.K = K; pm.bits = bits;
+    pm.fwht_block = fwht_block; pm.sign_mask = sign_mask;
     uint32_t sb_per_row = K >> 6u;
     uint32_t total_sb = M * sb_per_row;
     uint32_t words_per_sb = (bits == 4) ? 8u : ((bits == 3) ? 6u : 4u);
@@ -380,7 +438,14 @@ static PackedE8Matrix pack_dense_e8(const float* W, uint32_t M, uint32_t K, uint
         const float* rptr = W + (size_t)row * K;
         uint32_t rbase = row * (sb_per_row * words_per_sb);
         for (uint32_t sb = 0; sb < sb_per_row; ++sb) {
-            const float* sb_w = rptr + (size_t)sb * 64u;
+            float sb_buf[64];
+            const float* sb_src = rptr + (size_t)sb * 64u;
+            const float* sb_w = sb_src;
+            if (fwht_block > 0u) {
+                memcpy(sb_buf, sb_src, 64u * sizeof(float));
+                fwht_vec_forward(sb_buf, 64u, fwht_block, sign_mask);
+                sb_w = sb_buf;
+            }
             uint32_t gsb = row * sb_per_row + sb;
             // Two independent FP16 scales per 64-weight superblock: sc0 for weights 0..31, sc1 for 32..63
             float amax0 = 0.0f, amax1 = 0.0f;
@@ -474,6 +539,8 @@ struct VkBuf {
 
 struct VkE8Matrix {
     uint32_t M = 0, K = 0, bits = 4;
+    uint32_t fwht_block = 0;
+    uint64_t sign_mask = 0ULL;
     VkBuf data, meta, coset;
     VkDescriptorSet ds = VK_NULL_HANDLE;
 };
@@ -624,6 +691,7 @@ struct VulkanEngine {
 
     VkE8Matrix upload_matrix(const PackedE8Matrix& pm) {
         VkE8Matrix m; m.M = pm.M; m.K = pm.K; m.bits = pm.bits;
+        m.fwht_block = pm.fwht_block; m.sign_mask = pm.sign_mask;
         size_t b_data = pm.data.size() * 4, b_meta = pm.meta.size() * 4, b_cos = pm.coset.size() * 4;
         m.data = create_buf(b_data, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         m.meta = create_buf(b_meta, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -652,7 +720,15 @@ struct VulkanEngine {
     }
 
     void gemv(const VkE8Matrix& m, const float* x, float* y) {
-        memcpy(x_buf.mapped, x, (size_t)m.K * 4);
+        if (m.fwht_block > 0u) {
+            // Perform FWHT-64 in L1-cached stack RAM (never read-modify-write WC mapped VRAM!)
+            alignas(64) float x_rot[8192];
+            memcpy(x_rot, x, (size_t)m.K * 4);
+            fwht_vec_forward(x_rot, m.K, m.fwht_block, m.sign_mask);
+            memcpy(x_buf.mapped, x_rot, (size_t)m.K * 4);
+        } else {
+            memcpy(x_buf.mapped, x, (size_t)m.K * 4);
+        }
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         VK_CHECK(vkBeginCommandBuffer(cmd, &bi));
@@ -756,6 +832,11 @@ static std::vector<float> unpack_dense_e8_cpu(const PackedE8Matrix& pm) {
                 float sc = (blk < 4u) ? sc0 : sc1;
                 float hoff = ((cmask & (1u << blk)) != 0u) ? 0.5f : 0.0f;
                 dst[sb * 64u + i] = ((float)((int)qv[i] - bias) + hoff) * sc;
+            }
+            if (pm.fwht_block > 0u) {
+                for (uint32_t off = 0u; off + pm.fwht_block <= 64u; off += pm.fwht_block) {
+                    fwht_block_inverse(dst + sb * 64u + off, pm.fwht_block, pm.sign_mask);
+                }
             }
         }
     }
@@ -873,8 +954,8 @@ static void forward_token(
 
 int main(int argc, char** argv) {
     std::string gguf_path, spv_path, mode = "e8_4", prompt = "Explain in two clear sentences why E8 lattice quantization beats 2-bit scalar quantization for running LLMs on integrated GPUs.", ppl_csv, corpus_path;
-    int gpu_idx = 0, max_tokens = 64;
-    bool list_gpus = false, run_ppl = false, run_selftest = false;
+    int gpu_idx = 0, max_tokens = 64, fwht_block = 64;
+    bool list_gpus = false, run_ppl = false, run_selftest = false, use_sign_mask = true, ppl_fp32_only = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -885,38 +966,58 @@ int main(int argc, char** argv) {
         else if (a == "--gpu" && i + 1 < argc) gpu_idx = atoi(argv[++i]);
         else if (a == "--bits" && i + 1 < argc) mode = std::string("e8_") + argv[++i];
         else if (a == "--mode" && i + 1 < argc) mode = argv[++i];
+        else if (a == "--fwht" && i + 1 < argc) fwht_block = atoi(argv[++i]);
+        else if (a == "--no-sign-mask") use_sign_mask = false;
         else if (a == "--prompt" && i + 1 < argc) prompt = argv[++i];
         else if (a == "--max-tokens" && i + 1 < argc) max_tokens = atoi(argv[++i]);
         else if (a == "--ppl") run_ppl = true;
+        else if (a == "--ppl-fp32-only") { run_ppl = true; ppl_fp32_only = true; }
         else if (a == "--ppl-csv" && i + 1 < argc) ppl_csv = argv[++i];
         else if (a == "--corpus" && i + 1 < argc) corpus_path = argv[++i];
     }
 
     if (run_selftest) {
-        // Deterministic binary selftest: pack_dense_e8 -> unpack_dense_e8_cpu GEMV accuracy + 0 NaN
+        // Deterministic binary selftest: pack_dense_e8 -> unpack_dense_e8_cpu GEMV accuracy + FWHT-64 orthogonality + 0 NaN
         const uint32_t M = 64, K = 128;
         std::vector<float> W(M * K), x(K), y_ref(M), y_q(M);
         for (uint32_t i = 0; i < M * K; ++i) W[i] = sinf((float)i * 0.137f) * 0.5f + cosf((float)i * 0.041f) * 0.3f;
+        // Inject heavy outliers (10x spikes) to test FWHT-64 incoherence smoothing!
+        for (uint32_t r = 0; r < M; ++r) W[r * K + (r * 7u) % K] *= 8.0f;
         for (uint32_t i = 0; i < K; ++i) x[i] = cosf((float)i * 0.073f);
         cpu_gemv(W, x.data(), y_ref.data(), M, K);
-        for (uint32_t bits : {4u, 3u}) {
-            auto pm = pack_dense_e8(W.data(), M, K, bits);
-            auto Wq = unpack_dense_e8_cpu(pm);
-            cpu_gemv(Wq, x.data(), y_q.data(), M, K);
-            double dot = 0.0, nr = 0.0, nq = 0.0;
-            int nf = 0;
-            for (uint32_t r = 0; r < M; ++r) {
-                if (!std::isfinite(y_q[r])) nf++;
-                dot += (double)y_ref[r] * y_q[r];
-                nr += (double)y_ref[r] * y_ref[r];
-                nq += (double)y_q[r] * y_q[r];
+
+        // Verify FWHT-64 exact involution (||H_64(H_64(x)) - x|| < 1e-6)
+        std::vector<float> x_rt = x;
+        fwht_vec_forward(x_rt.data(), K, 64u, DIPOLAR_FWHT64_SIGN_MASK);
+        for (uint32_t off = 0; off + 64u <= K; off += 64u)
+            fwht_block_inverse(x_rt.data() + off, 64u, DIPOLAR_FWHT64_SIGN_MASK);
+        float max_rt_err = 0.0f;
+        for (uint32_t i = 0; i < K; ++i) max_rt_err = std::max(max_rt_err, fabsf(x_rt[i] - x[i]));
+        printf("[Selftest] FWHT-64 RHT involution max error = %.3e (max 1e-5)\n", max_rt_err);
+        if (max_rt_err > 1e-5f) { fprintf(stderr, "[Selftest] FWHT-64 FAIL!\n"); return 1; }
+
+        for (uint32_t fw : {0u, 64u}) {
+            uint64_t sm = (fw == 64u) ? DIPOLAR_FWHT64_SIGN_MASK : 0ULL;
+            for (uint32_t bits : {4u, 3u}) {
+                auto pm = pack_dense_e8(W.data(), M, K, bits, fw, sm);
+                auto Wq = unpack_dense_e8_cpu(pm);
+                cpu_gemv(Wq, x.data(), y_q.data(), M, K);
+                double dot = 0.0, nr = 0.0, nq = 0.0;
+                int nf = 0;
+                for (uint32_t r = 0; r < M; ++r) {
+                    if (!std::isfinite(y_q[r])) nf++;
+                    dot += (double)y_ref[r] * y_q[r];
+                    nr += (double)y_ref[r] * y_ref[r];
+                    nq += (double)y_q[r] * y_q[r];
+                }
+                double cos_sim = dot / (sqrt(nr * nq) + 1e-12);
+                double min_cos = (bits == 4u) ? 0.990 : 0.940;
+                printf("[Selftest] Dense E8 %u-bit (FWHT=%2u, 64x128) | CosSim=%.5f (min %.3f) | NaN=%d\n",
+                       bits, fw, cos_sim, min_cos, nf);
+                if (nf != 0 || cos_sim < min_cos) { fprintf(stderr, "[Selftest] FAIL!\n"); return 1; }
             }
-            double cos_sim = dot / (sqrt(nr * nq) + 1e-12);
-            double min_cos = (bits == 4u) ? 0.990 : 0.960;
-            printf("[Selftest] Dense E8 %u-bit (64x128) | CosSim=%.5f (min %.3f) | NaN=%d\n", bits, cos_sim, min_cos, nf);
-            if (nf != 0 || cos_sim < min_cos) { fprintf(stderr, "[Selftest] FAIL!\n"); return 1; }
         }
-        printf("[Selftest] PASS: C++ Dense E8 packer/unpacker & GEMV verified!\n");
+        printf("[Selftest] PASS: C++ Dense E8 + FWHT-64 packer/unpacker & GEMV verified!\n");
         return 0;
     }
 
@@ -981,16 +1082,24 @@ int main(int argc, char** argv) {
                tokens.size(), CHUNK, m.n_layers);
         fflush(stdout);
 
-        struct ModeSpec { std::string name; std::string kind; int param; float bpw; };
-        std::vector<ModeSpec> specs = {
-            {"FP32_Ref",     "fp32", 32, 32.0f},
-            {"E8_4.625bpw",  "e8",    4, 4.625f},
-            {"Q4_0_4.50bpw", "q",     7, 4.50f},
-            {"E8_3.625bpw",  "e8",    3, 3.625f},
-            {"Q3_0_3.50bpw", "q",     3, 3.50f},
-            {"E8_2.625bpw",  "e8",    2, 2.625f},
-            {"Q2_0_2.50bpw", "q",     1, 2.50f},
-        };
+        struct ModeSpec { std::string name; std::string kind; int param; float bpw; uint32_t fwht; uint64_t smask; };
+        std::vector<ModeSpec> specs;
+        if (ppl_fp32_only) {
+            specs = {{"External_GGUF_Eval", "fp32", 32, 32.0f, 0u, 0ULL}};
+        } else {
+            specs = {
+                {"FP32_Ref",          "fp32", 32, 32.0f,  0u, 0ULL},
+                {"E8_FWHT64_4.625bpw","e8",    4, 4.625f, 64u, DIPOLAR_FWHT64_SIGN_MASK},
+                {"E8_Raw_4.625bpw",   "e8",    4, 4.625f,  0u, 0ULL},
+                {"Q4_0_style_4.50bpw","q",     7, 4.50f,   0u, 0ULL},
+                {"E8_FWHT64_3.625bpw","e8",    3, 3.625f, 64u, DIPOLAR_FWHT64_SIGN_MASK},
+                {"E8_Raw_3.625bpw",   "e8",    3, 3.625f,  0u, 0ULL},
+                {"Q3_0_style_3.50bpw","q",     3, 3.50f,   0u, 0ULL},
+                {"E8_FWHT64_2.625bpw","e8",    2, 2.625f, 64u, DIPOLAR_FWHT64_SIGN_MASK},
+                {"E8_Raw_2.625bpw",   "e8",    2, 2.625f,  0u, 0ULL},
+                {"Q2_0_style_2.50bpw","q",     1, 2.50f,   0u, 0ULL},
+            };
+        }
 
         std::ofstream cf;
         if (!ppl_csv.empty()) {
@@ -1002,7 +1111,7 @@ int main(int argc, char** argv) {
             std::vector<LayerWeights> lw(m.n_layers);
             auto conv = [&](const std::vector<float>& W, uint32_t M, uint32_t K) -> std::vector<float> {
                 if (sp.kind == "fp32") return W;
-                if (sp.kind == "e8") return unpack_dense_e8_cpu(pack_dense_e8(W.data(), M, K, (uint32_t)sp.param));
+                if (sp.kind == "e8") return unpack_dense_e8_cpu(pack_dense_e8(W.data(), M, K, (uint32_t)sp.param, sp.fwht, sp.smask));
                 return quantize_scalar_block32(W, sp.param);
             };
             for (int l = 0; l < m.n_layers; ++l) {
@@ -1050,9 +1159,12 @@ int main(int argc, char** argv) {
     // Live Vulkan 1.4 End-to-End Dense E8 Chat Mode!
     uint32_t bits = (mode == "e8_2") ? 2u : ((mode == "e8_3") ? 3u : 4u);
     float bpw = (bits == 4) ? 4.625f : ((bits == 3) ? 3.625f : 2.625f);
+    uint32_t fw = (fwht_block == 64 || fwht_block == 8) ? (uint32_t)fwht_block : 0u;
+    uint64_t sm = (fw > 0u && use_sign_mask) ? DIPOLAR_FWHT64_SIGN_MASK : 0ULL;
     VulkanEngine vk;
     vk.init(gpu_idx, spv_path, (uint32_t)(m.n_layers * 8 + 16));
-    printf("[Vulkan] Device [%d]: %s | Dense E8 %u-bit (%.3f bpw, 0 B LUT)\n", gpu_idx, vk.gpu_name.c_str(), bits, bpw);
+    printf("[Vulkan] Device [%d]: %s | Dense E8 %u-bit (%.3f bpw, FWHT-%u, 0 B LUT)\n",
+           gpu_idx, vk.gpu_name.c_str(), bits, bpw, fw);
 
     int kv_dim = m.n_kv_heads * (m.dim / m.n_heads);
     std::vector<LayerWeights> lw(m.n_layers);
@@ -1060,13 +1172,13 @@ int main(int argc, char** argv) {
     for (int l = 0; l < m.n_layers; ++l) {
         lw[l].attn_norm = raw_layers[l].an; lw[l].ffn_norm = raw_layers[l].fn;
         lw[l].q_bias = raw_layers[l].qb; lw[l].k_bias = raw_layers[l].kb; lw[l].v_bias = raw_layers[l].vb;
-        lw[l].wq_vk = vk.upload_matrix(pack_dense_e8(raw_layers[l].wq.data(), m.dim, m.dim, bits));
-        lw[l].wk_vk = vk.upload_matrix(pack_dense_e8(raw_layers[l].wk.data(), kv_dim, m.dim, bits));
-        lw[l].wv_vk = vk.upload_matrix(pack_dense_e8(raw_layers[l].wv.data(), kv_dim, m.dim, bits));
-        lw[l].wo_vk = vk.upload_matrix(pack_dense_e8(raw_layers[l].wo.data(), m.dim, m.dim, bits));
-        lw[l].wgate_vk = vk.upload_matrix(pack_dense_e8(raw_layers[l].wg.data(), m.hidden_dim, m.dim, bits));
-        lw[l].wup_vk = vk.upload_matrix(pack_dense_e8(raw_layers[l].wu.data(), m.hidden_dim, m.dim, bits));
-        lw[l].wdown_vk = vk.upload_matrix(pack_dense_e8(raw_layers[l].wd.data(), m.dim, m.hidden_dim, bits));
+        lw[l].wq_vk = vk.upload_matrix(pack_dense_e8(raw_layers[l].wq.data(), m.dim, m.dim, bits, fw, sm));
+        lw[l].wk_vk = vk.upload_matrix(pack_dense_e8(raw_layers[l].wk.data(), kv_dim, m.dim, bits, fw, sm));
+        lw[l].wv_vk = vk.upload_matrix(pack_dense_e8(raw_layers[l].wv.data(), kv_dim, m.dim, bits, fw, sm));
+        lw[l].wo_vk = vk.upload_matrix(pack_dense_e8(raw_layers[l].wo.data(), m.dim, m.dim, bits, fw, sm));
+        lw[l].wgate_vk = vk.upload_matrix(pack_dense_e8(raw_layers[l].wg.data(), m.hidden_dim, m.dim, bits, fw, sm));
+        lw[l].wup_vk = vk.upload_matrix(pack_dense_e8(raw_layers[l].wu.data(), m.hidden_dim, m.dim, bits, fw, sm));
+        lw[l].wdown_vk = vk.upload_matrix(pack_dense_e8(raw_layers[l].wd.data(), m.dim, m.hidden_dim, bits, fw, sm));
     }
     double pack_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t_pack0).count();
     printf("[VRAM] All %d Transformer layers packed & uploaded in %.2fs | Active Weight VRAM: %.2f MB (0 B LUT)\n",

@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/airoman/dipolar-e8-llm",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "date": "2026-12-11",
   "entries": [
     {
@@ -13,21 +13,27 @@
       "command": "dipolar-llm ppl --corpus benchmarks/eval_corpus_2k.txt"
     },
     {
-      "id": "ppl_e8_3625_vs_q3_style",
-      "value": 89.9159,
-      "baseline_value": 128.008,
-      "delta_pct": -29.8,
-      "baseline_label": "Q3_0-style (block-32 symmetric, FP16 scale, qmax=3)",
+      "id": "ppl_e8_fwht64_4625_vs_llamacpp_q4_0",
+      "value": 24.1441,
+      "baseline_value": 24.7904,
+      "delta_pct": -2.61,
+      "baseline_label": "Real mainline llama.cpp Q4_0 (--pure, 335.84 MB, 2,252 predictions)",
+      "also_beats": {
+        "llamacpp_IQ3_XXS_mixed": 25.4233,
+        "q4_0_style_symmetric": 25.697,
+        "e8_raw_v1_0": 26.8425
+      },
       "unit": "perplexity",
-      "source": "benchmarks/results/qwen25_full_model_perplexity.csv",
+      "source": "benchmarks/results/qwen25_full_model_perplexity.csv + benchmarks/results/qwen25_llamacpp_external_ppl.csv",
       "command": "dipolar-llm ppl --corpus benchmarks/eval_corpus_2k.txt"
     },
     {
-      "id": "ppl_e8_4625_vs_q4_style",
-      "value": 26.8425,
-      "baseline_value": 25.697,
-      "delta_pct": 4.5,
-      "baseline_label": "Q4_0-style (block-32 symmetric, FP16 scale, qmax=7)",
+      "id": "ppl_e8_fwht64_3625_vs_q3_style",
+      "value": 75.0775,
+      "baseline_value": 128.008,
+      "delta_pct": -41.35,
+      "e8_raw_v1_0": 89.9159,
+      "baseline_label": "Q3_0-style (block-32 symmetric, FP16 scale, qmax=3)",
       "unit": "perplexity",
       "source": "benchmarks/results/qwen25_full_model_perplexity.csv",
       "command": "dipolar-llm ppl --corpus benchmarks/eval_corpus_2k.txt"
@@ -83,8 +89,8 @@
     },
     {
       "id": "lean4_declarations",
-      "value": 31,
-      "breakdown": "30 theorems + 1 helper lemma (int_sq_sub_even), 0 sorry, 10 SAT/LRAT bv_decide",
+      "value": 35,
+      "breakdown": "34 theorems + 1 helper lemma (int_sq_sub_even), 0 sorry, 10 SAT/LRAT bv_decide + 4 FWHT-8/64 orthogonality & GEMV invariance theorems",
       "source": "lean_project/DipolarLLMKernels/",
       "command": "dipolar-llm verify"
     }

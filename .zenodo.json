@@ -1,7 +1,7 @@
 {
-  "title": "Dipolar E8 LLM: LUT-Free Dense E8 Lattice Quantization (Production: 3.625 / 4.625 bpw; Experimental: 2.625 bpw) & Vulkan/Metal Inference (31 Lean 4 Declarations)",
+  "title": "Dipolar E8 LLM: LUT-Free Dense E8 + FWHT-64 Lattice Quantization (Production: 3.625 / 4.625 bpw; Experimental: 2.625 bpw) & Vulkan/Metal Inference (35 Lean 4 Declarations)",
   "upload_type": "software",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "Apache-2.0",
   "creators": [
     {
@@ -10,7 +10,7 @@
       "orcid": "0009-0005-6194-1845"
     }
   ],
-  "description": "LUT-free Dense E8 lattice LLM quantization (3.625 / 4.625 bpw production, 0 B LUT) and end-to-end Vulkan 1.4 / Apple Silicon Metal / CUDA / WGSL inference stack, paired with 31 machine-checked Lean 4 declarations (30 theorems + 1 lemma, 0 sorry), real multi-GPU Gemma-4-26B-A4B benchmarks, 30-layer cascade evaluation, 2,257-token (2,252 evaluated predictions) full-model perplexity evaluation (-29.8% at 3.625 bpw vs Q3_0-style), and live AMD iGPU chat.",
+  "description": "LUT-free Dense E8 + FWHT-64 lattice LLM quantization (3.625 / 4.625 bpw production, 0 B LUT) and end-to-end Vulkan 1.4 / Apple Silicon Metal / CUDA / WGSL inference stack, paired with 35 machine-checked Lean 4 declarations (34 theorems + 1 lemma, 0 sorry), real external llama.cpp baselines (E8+FWHT-64 4.625 bpw PPL 24.14 beats real llama.cpp Q4_0 --pure 24.79 and IQ3_XXS 25.42 on 2,252 predictions; 3.625 bpw PPL 75.08 cuts Q3_0-style by -41.3%), real multi-GPU Gemma-4-26B-A4B benchmarks, and live AMD iGPU chat.",
   "keywords": [
     "LLM",
     "E8 lattice quantization",

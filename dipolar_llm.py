@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-Dipolar E8 LLM v1.0.0 — Unified CLI (Vulkan 1.4 · Apple Metal · CUDA · WebGPU)
+Dipolar E8 LLM v1.1.0 — Unified CLI (Vulkan 1.4 · Apple Metal · CUDA · WebGPU)
 
 Usage:
     dipolar-llm doctor                                              # Print OS, compiler, Vulkan SDK, shader SHA-256 & Lean count
-    dipolar-llm chat [--gpu 1] [--bits 4|3] [--prompt "..."]        # Live Vulkan 1.4 Dense E8 chat on local Ollama GGUF
+    dipolar-llm chat [--gpu 1] [--bits 4|3|2] [--fwht 64|8|0]       # Live Vulkan 1.4 Dense E8 + FWHT-64 chat on local Ollama GGUF
     dipolar-llm ppl [--gguf PATH] [--corpus PATH]                   # Exact full-model Perplexity (2,257 tokens / 2,252 predictions)
     dipolar-llm bench-ollama [--gguf PATH]                          # Multi-GPU Dense E8 GEMV benchmark on local Ollama GGUF
     dipolar-llm cascade [--gguf PATH]                               # 30-layer residual cascade & Softmax KL-divergence eval
-    dipolar-llm verify [--no-lean]                                  # Cross-language check, C++ selftest, and 31 Lean 4 declarations
+    dipolar-llm verify [--no-lean]                                  # Cross-language check, C++ selftest, and 35 Lean 4 declarations
 """
 import argparse
 import hashlib
@@ -77,7 +77,7 @@ def build_chat_engine(out_exe):
 
 
 def cmd_doctor(_args):
-    print("=== dipolar-e8-llm v1.0.0 — Environment Doctor ===")
+    print("=== dipolar-e8-llm v1.1.0 — Environment Doctor ===")
     print(f"OS / Arch   : {platform.system()} {platform.release()} ({platform.machine()})")
     print(f"Python      : {sys.version.split()[0]} ({sys.executable})")
     print(f"Compilers   : g++={shutil.which('g++') or 'none'} | clang++={shutil.which('clang++') or 'none'}")
@@ -96,6 +96,20 @@ def cmd_doctor(_args):
     print("[Doctor] PASS")
 
 
+def build_metal_chat_engine(out_exe):
+    src = ROOT / "engine" / "dipolar_e8_chat_metal.mm"
+    compiler = shutil.which("clang++")
+    if not compiler:
+        print("ERROR: clang++ not found. Install Xcode Command Line Tools (`xcode-select --install`).", file=sys.stderr)
+        sys.exit(1)
+    cmd = [
+        compiler, "-O3", "-std=c++20", "-fobjc-arc",
+        "-framework", "Metal", "-framework", "Foundation",
+        str(src), "-o", str(out_exe),
+    ]
+    run_step(cmd)
+
+
 def cmd_chat(args):
     gguf = pathlib.Path(args.gguf) if args.gguf else find_ollama_gguf(prefer_small=True)
     if gguf is None or not gguf.exists():
@@ -103,17 +117,31 @@ def cmd_chat(args):
         sys.exit(1)
     tmp_dir = pathlib.Path(tempfile.mkdtemp(prefix="dipolar_chat_"))
     try:
-        exe = tmp_dir / ("dipolar_e8_chat.exe" if os.name == "nt" else "dipolar_e8_chat")
-        build_chat_engine(exe)
-        cmd = [
-            str(exe),
-            "--gguf", str(gguf),
-            "--spv", str(ROOT / "shaders" / "dipolar_e8_dense_gemv.spv"),
-            "--gpu", str(args.gpu),
-            "--bits", str(args.bits),
-            "--max-tokens", str(args.max_tokens),
-            "--prompt", args.prompt,
-        ]
+        if platform.system() == "Darwin":
+            exe = tmp_dir / "dipolar_e8_chat_metal"
+            build_metal_chat_engine(exe)
+            cmd = [
+                str(exe),
+                "--gguf", str(gguf),
+                "--metal", str(ROOT / "shaders" / "dipolar_e8_dense_gemv.metal"),
+                "--bits", str(args.bits),
+                "--fwht", str(args.fwht),
+                "--max-tokens", str(args.max_tokens),
+                "--prompt", args.prompt,
+            ]
+        else:
+            exe = tmp_dir / ("dipolar_e8_chat.exe" if os.name == "nt" else "dipolar_e8_chat")
+            build_chat_engine(exe)
+            cmd = [
+                str(exe),
+                "--gguf", str(gguf),
+                "--spv", str(ROOT / "shaders" / "dipolar_e8_dense_gemv.spv"),
+                "--gpu", str(args.gpu),
+                "--bits", str(args.bits),
+                "--fwht", str(args.fwht),
+                "--max-tokens", str(args.max_tokens),
+                "--prompt", args.prompt,
+            ]
         run_step(cmd)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -181,17 +209,18 @@ def cmd_verify(args):
 def main():
     ap = argparse.ArgumentParser(
         prog="dipolar_llm.py",
-        description="Dipolar E8 LLM v1.0.0 — LUT-Free Dense E8 (3.625 / 4.625 bpw) Vulkan 1.4 & Metal CLI",
+        description="Dipolar E8 LLM v1.1.0 — LUT-Free Dense E8 + FWHT-64 (Vulkan 1.4 & Metal) CLI",
     )
     sub = ap.add_subparsers(dest="command", required=True)
 
     p_doc = sub.add_parser("doctor", help="Print environment, GPU/Vulkan/compiler diagnostics and shader SHA-256")
     p_doc.set_defaults(func=cmd_doctor)
 
-    p_chat = sub.add_parser("chat", help="Run live end-to-end Dense E8 chat on your Vulkan GPU (AMD iGPU / NVIDIA / Intel)")
+    p_chat = sub.add_parser("chat", help="Run live end-to-end Dense E8 + FWHT-64 chat on your Vulkan GPU (AMD iGPU / NVIDIA / Intel)")
     p_chat.add_argument("--gguf", type=str, default=None, help="Path to local Q8_0/F32 GGUF model")
     p_chat.add_argument("--gpu", type=int, default=0, help="Vulkan GPU index (0=primary, 1=integrated iGPU)")
     p_chat.add_argument("--bits", type=int, choices=[2, 3, 4], default=4, help="Quantization bit-width (4=4.625, 3=3.625, 2=2.625 bpw)")
+    p_chat.add_argument("--fwht", type=int, choices=[0, 8, 64], default=64, help="FWHT incoherence block size (64=default v1.1, 8, or 0=raw)")
     p_chat.add_argument("--max-tokens", type=int, default=64, help="Maximum generated tokens")
     p_chat.add_argument("--prompt", type=str, default="Explain in two short sentences how Vulkan compute lets integrated GPUs run local AI models.")
     p_chat.set_defaults(func=cmd_chat)
@@ -212,7 +241,7 @@ def main():
     p_demo = sub.add_parser("demo", help="Run standalone Vulkan 1.4 Dense E8 GEMV benchmark")
     p_demo.set_defaults(func=cmd_demo)
 
-    p_ver = sub.add_parser("verify", help="Verify all 31 Lean 4 declarations (30 theorems + 1 lemma, 0 sorry) and cross-language packing")
+    p_ver = sub.add_parser("verify", help="Verify all 35 Lean 4 declarations (34 theorems + 1 lemma, 0 sorry) and cross-language packing")
     p_ver.add_argument("--no-lean", action="store_true", help="Skip `lake build` (useful when Lean 4 is not installed)")
     p_ver.set_defaults(func=cmd_verify)
 

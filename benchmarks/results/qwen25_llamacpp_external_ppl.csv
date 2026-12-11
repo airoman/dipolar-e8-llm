@@ -1,0 +1,6 @@
+model,method,pure,file_mb,tokens,nll,perplexity
+Qwen2.5-0.5B-Instruct,llama.cpp_Q4_K_M,False,379.38,2252,3.07685,21.6899
+Qwen2.5-0.5B-Instruct,llama.cpp_Q4_0_pure,True,335.84,2252,3.21046,24.7904
+Qwen2.5-0.5B-Instruct,llama.cpp_Q3_K_M,False,339,2252,3.17461,23.9174
+Qwen2.5-0.5B-Instruct,llama.cpp_IQ3_XXS,False,324.58,2252,3.23567,25.4233
+Qwen2.5-0.5B-Instruct,llama.cpp_Q2_K,False,322.92,2252,3.30544,27.2606
