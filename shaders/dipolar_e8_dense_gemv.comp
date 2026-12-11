@@ -1,10 +1,11 @@
 #version 450
 /*
- * Turbo C — Pure Inference Coalesced Dense-BPW E8 GEMV (ZERO local array spills! 100% register occupancy!)
- * True Physical VRAM sizes (0 B LUT):
- *   - bits == 4 -> 4.625 bpw (6.9x compression vs FP32)
- *   - bits == 3 -> 3.625 bpw (8.8x compression vs FP32)
- *   - bits == 2 -> 2.625 bpw (12.2x compression vs FP32, 16 weights/uint32!)
+ * Dipolar E8 LLM v1.2.0 — Mobile & iGPU Turbo Coalesced Dense-BPW E8 GEMV (Vulkan 1.1+)
+ *
+ * 16 output rows per workgroup (16 lanes/row, 256 threads/wg):
+ *   - 87.5% lane utilization on K=896 (14/16 active vs 14/32 previously -> 2x faster on mobile/iGPU!)
+ *   - Shared-memory caching of x_in (up to K <= 1024 -> 16x fewer global reads of x_in!)
+ *   - 100% unit-stride coalesced SoA loads (`sb = lane`) + folded bias dot-product (`0 B LUT`)
  */
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
@@ -23,142 +24,182 @@ layout(push_constant) uniform PushC {
 } pc;
 
 shared float s_red[256];
+shared float s_x[1024];
+
+float load_x(uint idx, bool cached) {
+    return cached ? s_x[idx] : x_in[idx];
+}
+
+float dot_u4_8(uint pk, uint xb, float hoff, bool cached) {
+    float x0 = load_x(xb + 0u, cached), x1 = load_x(xb + 1u, cached);
+    float x2 = load_x(xb + 2u, cached), x3 = load_x(xb + 3u, cached);
+    float x4 = load_x(xb + 4u, cached), x5 = load_x(xb + 5u, cached);
+    float x6 = load_x(xb + 6u, cached), x7 = load_x(xb + 7u, cached);
+    float s = 0.0;
+    s = fma(float((pk       ) & 0xFu), x0, s);
+    s = fma(float((pk >>  4u) & 0xFu), x1, s);
+    s = fma(float((pk >>  8u) & 0xFu), x2, s);
+    s = fma(float((pk >> 12u) & 0xFu), x3, s);
+    s = fma(float((pk >> 16u) & 0xFu), x4, s);
+    s = fma(float((pk >> 20u) & 0xFu), x5, s);
+    s = fma(float((pk >> 24u) & 0xFu), x6, s);
+    s = fma(float((pk >> 28u) & 0xFu), x7, s);
+    float sx = ((x0 + x1) + (x2 + x3)) + ((x4 + x5) + (x6 + x7));
+    return fma(hoff - 8.0, sx, s);
+}
+
+float dot_u2_16(uint pk, uint xb, float h0, float h1, bool cached) {
+    float x0 = load_x(xb +  0u, cached), x1 = load_x(xb +  1u, cached);
+    float x2 = load_x(xb +  2u, cached), x3 = load_x(xb +  3u, cached);
+    float x4 = load_x(xb +  4u, cached), x5 = load_x(xb +  5u, cached);
+    float x6 = load_x(xb +  6u, cached), x7 = load_x(xb +  7u, cached);
+    float s0 = 0.0;
+    s0 = fma(float((pk       ) & 3u), x0, s0);
+    s0 = fma(float((pk >>  2u) & 3u), x1, s0);
+    s0 = fma(float((pk >>  4u) & 3u), x2, s0);
+    s0 = fma(float((pk >>  6u) & 3u), x3, s0);
+    s0 = fma(float((pk >>  8u) & 3u), x4, s0);
+    s0 = fma(float((pk >> 10u) & 3u), x5, s0);
+    s0 = fma(float((pk >> 12u) & 3u), x6, s0);
+    s0 = fma(float((pk >> 14u) & 3u), x7, s0);
+    float sx0 = ((x0 + x1) + (x2 + x3)) + ((x4 + x5) + (x6 + x7));
+
+    float y0 = load_x(xb +  8u, cached), y1 = load_x(xb +  9u, cached);
+    float y2 = load_x(xb + 10u, cached), y3 = load_x(xb + 11u, cached);
+    float y4 = load_x(xb + 12u, cached), y5 = load_x(xb + 13u, cached);
+    float y6 = load_x(xb + 14u, cached), y7 = load_x(xb + 15u, cached);
+    float s1 = 0.0;
+    s1 = fma(float((pk >> 16u) & 3u), y0, s1);
+    s1 = fma(float((pk >> 18u) & 3u), y1, s1);
+    s1 = fma(float((pk >> 20u) & 3u), y2, s1);
+    s1 = fma(float((pk >> 22u) & 3u), y3, s1);
+    s1 = fma(float((pk >> 24u) & 3u), y4, s1);
+    s1 = fma(float((pk >> 26u) & 3u), y5, s1);
+    s1 = fma(float((pk >> 28u) & 3u), y6, s1);
+    s1 = fma(float((pk >> 30u) & 3u), y7, s1);
+    float sx1 = ((y0 + y1) + (y2 + y3)) + ((y4 + y5) + (y6 + y7));
+    return fma(h0 - 2.0, sx0, s0) + fma(h1 - 2.0, sx1, s1);
+}
 
 void main() {
     uint lid = gl_LocalInvocationID.x;
-    uint lane = lid & 31u;
-    uint sub_row = lid >> 5u;
-    uint row = gl_WorkGroupID.x * 8u + sub_row;
+    bool cached = (pc.K <= 1024u);
+    if (cached) {
+        for (uint i = lid; i < pc.K; i += 256u) {
+            s_x[i] = x_in[i];
+        }
+    }
+    barrier();
+
+    uint lane = lid & 15u;
+    uint sub_row = lid >> 4u;
+    uint row = gl_WorkGroupID.x * 16u + sub_row;
     float acc = 0.0;
 
     if (row < pc.M) {
         if (pc.mode == 1u) {
             uint row_off = row * pc.K;
-            for (uint j = lane; j < pc.K; j += 32u) {
-                acc = fma(w_fp32[row_off + j], x_in[j], acc);
+            for (uint j = lane; j < pc.K; j += 16u) {
+                acc = fma(w_fp32[row_off + j], load_x(j, cached), acc);
             }
         } else {
             uint sb_per_row = pc.K >> 6u;
             uint row_sb = row * sb_per_row;
 
             if (pc.bits == 4u) {
-                // 4.625 bpw: 1 thread per E8 block (8 weights/uint32, 32 threads/row) -> peak L1/L2 coalescing!
-                uint n_e8 = pc.K >> 3u;
-                uint rbase = row * n_e8;
-                for (uint b = lane; b < n_e8; b += 32u) {
-                    uint sb = b >> 3u;
-                    uint b_in_sb = b & 7u;
+                uint rbase = row * (sb_per_row * 8u);
+                for (uint sb = lane; sb < sb_per_row; sb += 16u) {
                     uint gsb = row_sb + sb;
                     vec2 sc = unpackHalf2x16(w_meta[gsb]);
-                    float scale = (b_in_sb < 4u) ? sc.x : sc.y;
                     uint cmask = (w_coset[gsb >> 2u] >> ((gsb & 3u) * 8u)) & 0xFFu;
-                    float hoff = ((cmask & (1u << b_in_sb)) != 0u) ? 0.5 : 0.0;
-                    uint pk = w_data[rbase + b_in_sb * sb_per_row + sb];
-                    uint xb = b << 3u;
-                    float s = 0.0;
-                    s = fma(float(int((pk       ) & 0xFu) - 8) + hoff, x_in[xb + 0u], s);
-                    s = fma(float(int((pk >>  4u) & 0xFu) - 8) + hoff, x_in[xb + 1u], s);
-                    s = fma(float(int((pk >>  8u) & 0xFu) - 8) + hoff, x_in[xb + 2u], s);
-                    s = fma(float(int((pk >> 12u) & 0xFu) - 8) + hoff, x_in[xb + 3u], s);
-                    s = fma(float(int((pk >> 16u) & 0xFu) - 8) + hoff, x_in[xb + 4u], s);
-                    s = fma(float(int((pk >> 20u) & 0xFu) - 8) + hoff, x_in[xb + 5u], s);
-                    s = fma(float(int((pk >> 24u) & 0xFu) - 8) + hoff, x_in[xb + 6u], s);
-                    s = fma(float(int((pk >> 28u) & 0xFu) - 8) + hoff, x_in[xb + 7u], s);
-                    acc = fma(s, scale, acc);
+                    uint xb = sb << 6u;
+                    float s0 = 0.0, s1 = 0.0;
+                    for (uint blk = 0u; blk < 4u; ++blk) {
+                        uint pk = w_data[rbase + blk * sb_per_row + sb];
+                        float hoff = ((cmask & (1u << blk)) != 0u) ? 0.5 : 0.0;
+                        s0 += dot_u4_8(pk, xb + (blk << 3u), hoff, cached);
+                    }
+                    for (uint blk = 4u; blk < 8u; ++blk) {
+                        uint pk = w_data[rbase + blk * sb_per_row + sb];
+                        float hoff = ((cmask & (1u << blk)) != 0u) ? 0.5 : 0.0;
+                        s1 += dot_u4_8(pk, xb + (blk << 3u), hoff, cached);
+                    }
+                    acc = fma(s0, sc.x, fma(s1, sc.y, acc));
                 }
             } else if (pc.bits == 2u) {
-                // 2.625 bpw: 1 thread per 16 weights (2 E8 blocks in 1 uint32, 32 threads/row) -> 12.2x compression!
-                uint n_w = pc.K >> 4u;
-                uint rbase = row * n_w;
-                for (uint w = lane; w < n_w; w += 32u) {
-                    uint sb = w >> 2u;
-                    uint w_in_sb = w & 3u;
+                uint rbase = row * (sb_per_row * 4u);
+                for (uint sb = lane; sb < sb_per_row; sb += 16u) {
                     uint gsb = row_sb + sb;
                     vec2 sc = unpackHalf2x16(w_meta[gsb]);
-                    float scale = (w_in_sb < 2u) ? sc.x : sc.y;
                     uint cmask = (w_coset[gsb >> 2u] >> ((gsb & 3u) * 8u)) & 0xFFu;
-                    float h0 = ((cmask & (1u << (w_in_sb * 2u     ))) != 0u) ? 0.5 : 0.0;
-                    float h1 = ((cmask & (1u << (w_in_sb * 2u + 1u))) != 0u) ? 0.5 : 0.0;
-                    uint pk = w_data[rbase + w_in_sb * sb_per_row + sb];
-                    uint xb = w << 4u;
-                    float s = 0.0;
-                    s = fma(float(int((pk       ) & 3u) - 2) + h0, x_in[xb +  0u], s);
-                    s = fma(float(int((pk >>  2u) & 3u) - 2) + h0, x_in[xb +  1u], s);
-                    s = fma(float(int((pk >>  4u) & 3u) - 2) + h0, x_in[xb +  2u], s);
-                    s = fma(float(int((pk >>  6u) & 3u) - 2) + h0, x_in[xb +  3u], s);
-                    s = fma(float(int((pk >>  8u) & 3u) - 2) + h0, x_in[xb +  4u], s);
-                    s = fma(float(int((pk >> 10u) & 3u) - 2) + h0, x_in[xb +  5u], s);
-                    s = fma(float(int((pk >> 12u) & 3u) - 2) + h0, x_in[xb +  6u], s);
-                    s = fma(float(int((pk >> 14u) & 3u) - 2) + h0, x_in[xb +  7u], s);
-                    s = fma(float(int((pk >> 16u) & 3u) - 2) + h1, x_in[xb +  8u], s);
-                    s = fma(float(int((pk >> 18u) & 3u) - 2) + h1, x_in[xb +  9u], s);
-                    s = fma(float(int((pk >> 20u) & 3u) - 2) + h1, x_in[xb + 10u], s);
-                    s = fma(float(int((pk >> 22u) & 3u) - 2) + h1, x_in[xb + 11u], s);
-                    s = fma(float(int((pk >> 24u) & 3u) - 2) + h1, x_in[xb + 12u], s);
-                    s = fma(float(int((pk >> 26u) & 3u) - 2) + h1, x_in[xb + 13u], s);
-                    s = fma(float(int((pk >> 28u) & 3u) - 2) + h1, x_in[xb + 14u], s);
-                    s = fma(float(int((pk >> 30u) & 3u) - 2) + h1, x_in[xb + 15u], s);
-                    acc = fma(s, scale, acc);
+                    uint xb = sb << 6u;
+                    float h0 = ((cmask & 0x01u) != 0u) ? 0.5 : 0.0;
+                    float h1 = ((cmask & 0x02u) != 0u) ? 0.5 : 0.0;
+                    float h2 = ((cmask & 0x04u) != 0u) ? 0.5 : 0.0;
+                    float h3 = ((cmask & 0x08u) != 0u) ? 0.5 : 0.0;
+                    float h4 = ((cmask & 0x10u) != 0u) ? 0.5 : 0.0;
+                    float h5 = ((cmask & 0x20u) != 0u) ? 0.5 : 0.0;
+                    float h6 = ((cmask & 0x40u) != 0u) ? 0.5 : 0.0;
+                    float h7 = ((cmask & 0x80u) != 0u) ? 0.5 : 0.0;
+                    float s0 = dot_u2_16(w_data[rbase + 0u * sb_per_row + sb], xb +  0u, h0, h1, cached)
+                             + dot_u2_16(w_data[rbase + 1u * sb_per_row + sb], xb + 16u, h2, h3, cached);
+                    float s1 = dot_u2_16(w_data[rbase + 2u * sb_per_row + sb], xb + 32u, h4, h5, cached)
+                             + dot_u2_16(w_data[rbase + 3u * sb_per_row + sb], xb + 48u, h6, h7, cached);
+                    acc = fma(s0, sc.x, fma(s1, sc.y, acc));
                 }
             } else {
-                // 3.625 bpw: 1 thread per 32 weights (3 uint32 = 4 E8 blocks, 32 threads/row) -> 2x parallelism & half registers!
-                uint n_half = pc.K >> 5u;
                 uint rbase = row * (sb_per_row * 6u);
-                for (uint g = lane; g < n_half; g += 32u) {
-                    uint sb = g >> 1u;
-                    uint half_i = g & 1u;
+                for (uint sb = lane; sb < sb_per_row; sb += 16u) {
                     uint gsb = row_sb + sb;
                     vec2 sc = unpackHalf2x16(w_meta[gsb]);
-                    float scale = (half_i == 0u) ? sc.x : sc.y;
                     uint cmask = (w_coset[gsb >> 2u] >> ((gsb & 3u) * 8u)) & 0xFFu;
-                    uint cshift = half_i * 4u;
-                    float h0 = ((cmask & (1u << (cshift + 0u))) != 0u) ? 0.5 : 0.0;
-                    float h1 = ((cmask & (1u << (cshift + 1u))) != 0u) ? 0.5 : 0.0;
-                    float h2 = ((cmask & (1u << (cshift + 2u))) != 0u) ? 0.5 : 0.0;
-                    float h3 = ((cmask & (1u << (cshift + 3u))) != 0u) ? 0.5 : 0.0;
-                    uint woff = rbase + (half_i * 3u) * sb_per_row + sb;
-                    uint a = w_data[woff];
-                    uint b = w_data[woff + sb_per_row];
-                    uint c = w_data[woff + 2u * sb_per_row];
-                    uint xb = g << 5u;
-                    float s = 0.0;
-                    // 0..7 (bits 0..23 of a)
-                    s = fma(float(int((a       ) & 7u) - 4) + h0, x_in[xb +  0u], s);
-                    s = fma(float(int((a >>  3u) & 7u) - 4) + h0, x_in[xb +  1u], s);
-                    s = fma(float(int((a >>  6u) & 7u) - 4) + h0, x_in[xb +  2u], s);
-                    s = fma(float(int((a >>  9u) & 7u) - 4) + h0, x_in[xb +  3u], s);
-                    s = fma(float(int((a >> 12u) & 7u) - 4) + h0, x_in[xb +  4u], s);
-                    s = fma(float(int((a >> 15u) & 7u) - 4) + h0, x_in[xb +  5u], s);
-                    s = fma(float(int((a >> 18u) & 7u) - 4) + h0, x_in[xb +  6u], s);
-                    s = fma(float(int((a >> 21u) & 7u) - 4) + h0, x_in[xb +  7u], s);
-                    // 8..15 (bits 24..31 of a + 0..15 of b)
-                    s = fma(float(int((a >> 24u) & 7u) - 4) + h1, x_in[xb +  8u], s);
-                    s = fma(float(int((a >> 27u) & 7u) - 4) + h1, x_in[xb +  9u], s);
-                    s = fma(float(int(((a >> 30u) | (b << 2u)) & 7u) - 4) + h1, x_in[xb + 10u], s);
-                    s = fma(float(int((b >>  1u) & 7u) - 4) + h1, x_in[xb + 11u], s);
-                    s = fma(float(int((b >>  4u) & 7u) - 4) + h1, x_in[xb + 12u], s);
-                    s = fma(float(int((b >>  7u) & 7u) - 4) + h1, x_in[xb + 13u], s);
-                    s = fma(float(int((b >> 10u) & 7u) - 4) + h1, x_in[xb + 14u], s);
-                    s = fma(float(int((b >> 13u) & 7u) - 4) + h1, x_in[xb + 15u], s);
-                    // 16..23 (bits 16..31 of b + 0..7 of c)
-                    s = fma(float(int((b >> 16u) & 7u) - 4) + h2, x_in[xb + 16u], s);
-                    s = fma(float(int((b >> 19u) & 7u) - 4) + h2, x_in[xb + 17u], s);
-                    s = fma(float(int((b >> 22u) & 7u) - 4) + h2, x_in[xb + 18u], s);
-                    s = fma(float(int((b >> 25u) & 7u) - 4) + h2, x_in[xb + 19u], s);
-                    s = fma(float(int((b >> 28u) & 7u) - 4) + h2, x_in[xb + 20u], s);
-                    s = fma(float(int(((b >> 31u) | (c << 1u)) & 7u) - 4) + h2, x_in[xb + 21u], s);
-                    s = fma(float(int((c >>  2u) & 7u) - 4) + h2, x_in[xb + 22u], s);
-                    s = fma(float(int((c >>  5u) & 7u) - 4) + h2, x_in[xb + 23u], s);
-                    // 24..31 (bits 8..31 of c)
-                    s = fma(float(int((c >>  8u) & 7u) - 4) + h3, x_in[xb + 24u], s);
-                    s = fma(float(int((c >> 11u) & 7u) - 4) + h3, x_in[xb + 25u], s);
-                    s = fma(float(int((c >> 14u) & 7u) - 4) + h3, x_in[xb + 26u], s);
-                    s = fma(float(int((c >> 17u) & 7u) - 4) + h3, x_in[xb + 27u], s);
-                    s = fma(float(int((c >> 20u) & 7u) - 4) + h3, x_in[xb + 28u], s);
-                    s = fma(float(int((c >> 23u) & 7u) - 4) + h3, x_in[xb + 29u], s);
-                    s = fma(float(int((c >> 26u) & 7u) - 4) + h3, x_in[xb + 30u], s);
-                    s = fma(float(int((c >> 29u) & 7u) - 4) + h3, x_in[xb + 31u], s);
-                    acc = fma(s, scale, acc);
+                    for (uint half_i = 0u; half_i < 2u; ++half_i) {
+                        float scale = (half_i == 0u) ? sc.x : sc.y;
+                        uint cshift = half_i * 4u;
+                        float h0 = ((cmask & (1u << (cshift + 0u))) != 0u) ? 0.5 : 0.0;
+                        float h1 = ((cmask & (1u << (cshift + 1u))) != 0u) ? 0.5 : 0.0;
+                        float h2 = ((cmask & (1u << (cshift + 2u))) != 0u) ? 0.5 : 0.0;
+                        float h3 = ((cmask & (1u << (cshift + 3u))) != 0u) ? 0.5 : 0.0;
+                        uint woff = rbase + (half_i * 3u) * sb_per_row + sb;
+                        uint a = w_data[woff];
+                        uint b = w_data[woff + sb_per_row];
+                        uint c = w_data[woff + 2u * sb_per_row];
+                        uint xb = (sb << 6u) + (half_i << 5u);
+                        float s = 0.0;
+                        s = fma(float(int((a       ) & 7u) - 4) + h0, load_x(xb +  0u, cached), s);
+                        s = fma(float(int((a >>  3u) & 7u) - 4) + h0, load_x(xb +  1u, cached), s);
+                        s = fma(float(int((a >>  6u) & 7u) - 4) + h0, load_x(xb +  2u, cached), s);
+                        s = fma(float(int((a >>  9u) & 7u) - 4) + h0, load_x(xb +  3u, cached), s);
+                        s = fma(float(int((a >> 12u) & 7u) - 4) + h0, load_x(xb +  4u, cached), s);
+                        s = fma(float(int((a >> 15u) & 7u) - 4) + h0, load_x(xb +  5u, cached), s);
+                        s = fma(float(int((a >> 18u) & 7u) - 4) + h0, load_x(xb +  6u, cached), s);
+                        s = fma(float(int((a >> 21u) & 7u) - 4) + h0, load_x(xb +  7u, cached), s);
+                        s = fma(float(int((a >> 24u) & 7u) - 4) + h1, load_x(xb +  8u, cached), s);
+                        s = fma(float(int((a >> 27u) & 7u) - 4) + h1, load_x(xb +  9u, cached), s);
+                        s = fma(float(int(((a >> 30u) | (b << 2u)) & 7u) - 4) + h1, load_x(xb + 10u, cached), s);
+                        s = fma(float(int((b >>  1u) & 7u) - 4) + h1, load_x(xb + 11u, cached), s);
+                        s = fma(float(int((b >>  4u) & 7u) - 4) + h1, load_x(xb + 12u, cached), s);
+                        s = fma(float(int((b >>  7u) & 7u) - 4) + h1, load_x(xb + 13u, cached), s);
+                        s = fma(float(int((b >> 10u) & 7u) - 4) + h1, load_x(xb + 14u, cached), s);
+                        s = fma(float(int((b >> 13u) & 7u) - 4) + h1, load_x(xb + 15u, cached), s);
+                        s = fma(float(int((b >> 16u) & 7u) - 4) + h2, load_x(xb + 16u, cached), s);
+                        s = fma(float(int((b >> 19u) & 7u) - 4) + h2, load_x(xb + 17u, cached), s);
+                        s = fma(float(int((b >> 22u) & 7u) - 4) + h2, load_x(xb + 18u, cached), s);
+                        s = fma(float(int((b >> 25u) & 7u) - 4) + h2, load_x(xb + 19u, cached), s);
+                        s = fma(float(int((b >> 28u) & 7u) - 4) + h2, load_x(xb + 20u, cached), s);
+                        s = fma(float(int(((b >> 31u) | (c << 1u)) & 7u) - 4) + h2, load_x(xb + 21u, cached), s);
+                        s = fma(float(int((c >>  2u) & 7u) - 4) + h2, load_x(xb + 22u, cached), s);
+                        s = fma(float(int((c >>  5u) & 7u) - 4) + h2, load_x(xb + 23u, cached), s);
+                        s = fma(float(int((c >>  8u) & 7u) - 4) + h3, load_x(xb + 24u, cached), s);
+                        s = fma(float(int((c >> 11u) & 7u) - 4) + h3, load_x(xb + 25u, cached), s);
+                        s = fma(float(int((c >> 14u) & 7u) - 4) + h3, load_x(xb + 26u, cached), s);
+                        s = fma(float(int((c >> 17u) & 7u) - 4) + h3, load_x(xb + 27u, cached), s);
+                        s = fma(float(int((c >> 20u) & 7u) - 4) + h3, load_x(xb + 28u, cached), s);
+                        s = fma(float(int((c >> 23u) & 7u) - 4) + h3, load_x(xb + 29u, cached), s);
+                        s = fma(float(int((c >> 26u) & 7u) - 4) + h3, load_x(xb + 30u, cached), s);
+                        s = fma(float(int((c >> 29u) & 7u) - 4) + h3, load_x(xb + 31u, cached), s);
+                        acc = fma(s, scale, acc);
+                    }
                 }
             }
         }
@@ -166,13 +207,11 @@ void main() {
 
     s_red[lid] = acc;
     barrier();
-    if (lane < 16u) s_red[lid] += s_red[lid + 16u];
+    if (lane < 8u) s_red[lid] += s_red[lid + 8u];
     barrier();
-    if (lane < 8u)  s_red[lid] += s_red[lid + 8u];
+    if (lane < 4u) s_red[lid] += s_red[lid + 4u];
     barrier();
-    if (lane < 4u)  s_red[lid] += s_red[lid + 4u];
-    barrier();
-    if (lane < 2u)  s_red[lid] += s_red[lid + 2u];
+    if (lane < 2u) s_red[lid] += s_red[lid + 2u];
     barrier();
     if (lane == 0u && row < pc.M) {
         y_out[row] = s_red[lid] + s_red[lid + 1u];

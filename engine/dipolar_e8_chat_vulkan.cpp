@@ -737,7 +737,7 @@ struct VulkanEngine {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &m.ds, 0, nullptr);
         uint32_t pc[4] = {m.M, m.K, 2u, m.bits};
         vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, pc);
-        vkCmdDispatch(cmd, (m.M + 7u) / 8u, 1, 1);
+        vkCmdDispatch(cmd, (m.M + 15u) / 16u, 1, 1);
         VK_CHECK(vkEndCommandBuffer(cmd));
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         si.commandBufferCount = 1; si.pCommandBuffers = &cmd;

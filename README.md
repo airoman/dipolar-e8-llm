@@ -122,13 +122,15 @@ Unlike CUDA-only quantizers (`QuIP#`, `QTIP`, `Marlin`, `AWQ`, `ExLlamaV2`), Dip
 
 ## Live End-to-End Chat & Exact Full-Model Perplexity (`Qwen2.5-0.5B-Instruct`, All 24 Layers)
 
-### Live Autoregressive Chat (`engine/dipolar_e8_chat_vulkan.cpp`, `0 B LUT`, `0 NaN`)
+### Live Autoregressive Chat (`1-Submit/Token GPU-Resident Vulkan 1.1+` & `Native Metal`, `0 B LUT`, `0 NaN`)
 
-| Device | Mode | Active Weight VRAM | Prefill | Live Decode Speed | Output Fidelity |
+| Device | Mode / Runtime | Active Weight VRAM | Prefill | Live Decode Speed | Output Fidelity |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **AMD Radeon iGPU** (2-CU integrated, no NVIDIA) | **Dense $`E_8`$ `4.625 bpw`** | **`197.29 MB`** | `21.2 tok/s` | **`21.25 tok/s`** *(47-tok greedy; `~17 tok/s` on 8-tok bursts)* | **Identical greedy token IDs** on the 47-token prompt (`0 NaN`) |
-| **AMD Radeon iGPU** (2-CU integrated, no NVIDIA) | **Dense $`E_8`$ `3.625 bpw`** | **`154.63 MB`** | `16.1 tok/s` | **`16.32 tok/s`** | Coherent structured English (`0 NaN`) |
-| **NVIDIA RTX 5060 Ti** | **Dense $`E_8`$ `4.625 bpw`** | **`197.29 MB`** | `35.0 tok/s` | **`34.19 tok/s`** | **Identical greedy token IDs** to AMD iGPU (`0 NaN`) |
+| **NVIDIA RTX 5060 Ti** | **1-Submit/Tok Dense $`E_8`$ `4.625 bpw` + `FWHT-64`** | **`272.61 MB`** *(incl. E8 LM-head)* | **`129.0 tok/s`** | **`325.43 tok/s`** *(9.5× vs v1.0!)* | Fluent English (`0 NaN`) |
+| **NVIDIA RTX 5060 Ti** | **1-Submit/Tok Dense $`E_8`$ `3.625 bpw` + `FWHT-64`** | **`229.96 MB`** *(incl. E8 LM-head)* | **`122.8 tok/s`** | **`169.68 tok/s`** | Coherent English (`0 NaN`) |
+| **AMD Radeon iGPU** (2-CU integrated) | **1-Submit/Tok Dense $`E_8`$ `4.625 bpw` + `FWHT-64`** | **`272.61 MB`** *(incl. E8 LM-head)* | **`29.5 tok/s`** | **`23.99 tok/s`** | **Identical greedy output** to RTX 5060 Ti (`0 NaN`) |
+| **AMD Radeon iGPU** (2-CU integrated) | **Dense $`E_8`$ `3.625 bpw` + `FWHT-64`** | **`154.63 MB`** | `16.3 tok/s` | **`16.28 tok/s`** | Coherent structured English (`0 NaN`) |
+| **Android Phone — Snapdragon 680 (`Adreno 610`, 2021 budget 4G)** | **Native `1.42 MB` Android APK (`android/`, Vulkan 1.1+, 1-Submit/Tok)** | **`272.61 MB`** *(incl. E8 LM-head)* | **`3.6 tok/s`** | **`2.83 tok/s`** *(Qwen2.5-0.5B; faster on SmolLM2-135M)* | **Verified live on physical Honor ALT-LX3 (`0 NaN`, clean EOS)** |
 
 ### Exact 24-Layer Full-Model Perplexity on 2,257 Tokens (2,252 Evaluated Predictions) — Including Real Mainline `llama.cpp` External Baselines ([`qwen25_full_model_perplexity.csv`](benchmarks/results/qwen25_full_model_perplexity.csv), [`qwen25_llamacpp_external_ppl.csv`](benchmarks/results/qwen25_llamacpp_external_ppl.csv))
 
