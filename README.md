@@ -57,7 +57,16 @@ clang++ -O3 -std=c++20 -fobjc-arc -framework Metal -framework Foundation \
 ./bench_metal_macmini shaders/dipolar_e8_dense_gemv.metal
 ```
 
-#### Option D: No GPU / Zero-Install Check (Any PC or Mac)
+#### Option D: Android (Termux ARM64, Zero-Root — Snapdragon Adreno · ARM Mali · Exynos Xclipse)
+*Prerequisites: [Termux](https://f-droid.org/packages/com.termux/) on Android 10+ with Vulkan 1.1+.*
+```bash
+pkg update && pkg install -y git clang vulkan-headers vulkan-loader-android
+git clone https://github.com/airoman/dipolar-e8-llm.git
+cd dipolar-e8-llm
+bash scripts/build_android_termux.sh /path/to/qwen2.5-0.5b-instruct-q8_0.gguf
+```
+
+#### Option E: No GPU / Zero-Install Check (Any PC, Mac, or Phone Browser)
 ```bash
 python python/dipolar_llm_kernels.py   # 5-second pure-Python E8 MSE (-14.65%) & zero-NaN check
 ```
@@ -104,6 +113,7 @@ Unlike CUDA-only quantizers (`QuIP#`, `QTIP`, `Marlin`, `AWQ`, `ExLlamaV2`), Dip
 | **AMD Ryzen Mobile & Handheld APUs** | **Radeon 680M / 780M / 890M**, Ryzen AI 9 HX 370, **ROG Ally**, **Legion Go**, **Steam Deck** | **Vulkan 1.4** | `64–120 GB/s` | `[Projected]` `Llama-3-8B` (`3.6 GB` @ 3.625) @ `~17–22 tok/s`; `Gemma-4-26B-A4B` @ `~34 tok/s` | `[Projected]` |
 | **AMD Ryzen AI Max (Strix Halo)** | 32–128 GB Unified-Memory Mini-PCs & Laptops | **Vulkan 1.4** | `256 GB/s` | `[Projected]` `Qwen-2.5-32B` @ `~14 tok/s`; `Gemma-4-26B-A4B` @ `~95 tok/s` | `[Projected]` |
 | **AMD Discrete GPUs & Intel Arc** | Radeon RX 6600–9070, Core Ultra (Meteor/Lunar Lake), Arc A770 / B580 | **Vulkan 1.4** | `80–960 GB/s` | `[Projected]` Zero-CUDA native Vulkan 1.4 compute (Windows & Linux) | `[Projected]` |
+| **Android Flagship & Mid-Range** | **Snapdragon Adreno** (740/750/830/840), **ARM Mali / Immortalis**, **Exynos Xclipse** | **Vulkan 1.1+** (Termux/NDK) | `40–77 GB/s` (LPDDR5X) | `[Vulkan 1.1+ Ready]` Zero-root Termux script (`scripts/build_android_termux.sh`); targets `0.5B–3B` (`155 MB–1.5 GB`, `0 B LUT`) | `[Ready / Unbenchmarked]` |
 | **Any Browser (Zero Install)** | Chrome / Edge / Safari (Desktop & Mobile) | **WebGPU (`.wgsl`)** | Device-dependent | Browser-side $`E_8`$ dequantization + interactive HTML labs | WGSL included |
 
 *\*Speeds marked **Measured Live** are directly timed on our RTX 5060 Ti and 2-CU AMD Radeon iGPU; other rows are memory-bandwidth projections (`tok/s ≈ effective_BW / active_model_bytes`). `4.625 bpw` and `3.625 bpw` run out-of-the-box in `v1.0.0`; `2.625 bpw` pairs with fused `FWHT-8` pre-rotation in `v1.1.0` for small/dense models.*

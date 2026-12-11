@@ -72,7 +72,11 @@ def build_chat_engine(out_exe):
         if not compiler:
             print("ERROR: clang++ or g++ not found in PATH.", file=sys.stderr)
             sys.exit(1)
-        cmd = [compiler, "-O3", "-fopenmp", "-std=c++20", str(src), "-lvulkan", "-o", str(out_exe)]
+        is_termux = "com.termux" in os.environ.get("PREFIX", "")
+        if is_termux:
+            cmd = [compiler, "-O3", "-std=c++20", "-pthread", str(src), "-lvulkan", "-o", str(out_exe)]
+        else:
+            cmd = [compiler, "-O3", "-fopenmp", "-std=c++20", "-pthread", str(src), "-lvulkan", "-o", str(out_exe)]
     run_step(cmd)
 
 

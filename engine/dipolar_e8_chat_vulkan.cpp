@@ -25,6 +25,7 @@
 #include <iostream>
 #include <limits>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -608,7 +609,7 @@ struct VulkanEngine {
 
     void init(int gpu_idx, const std::string& spv_path, uint32_t max_sets) {
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-        app.pApplicationName = "DipolarE8Chat"; app.apiVersion = VK_API_VERSION_1_2;
+        app.pApplicationName = "DipolarE8Chat"; app.apiVersion = VK_API_VERSION_1_1;
         VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         ici.pApplicationInfo = &app;
         VK_CHECK(vkCreateInstance(&ici, nullptr, &inst));
@@ -783,6 +784,7 @@ static inline void apply_rope_neox(float* v, int n_heads, int head_dim, int pos,
 }
 
 static inline void cpu_gemv(const std::vector<float>& W, const float* x, float* y, int M, int K) {
+#ifdef _OPENMP
     #pragma omp parallel for schedule(static)
     for (int r = 0; r < M; ++r) {
         const float* wr = W.data() + (size_t)r * K;
@@ -790,6 +792,36 @@ static inline void cpu_gemv(const std::vector<float>& W, const float* x, float* 
         for (int j = 0; j < K; ++j) acc += wr[j] * x[j];
         y[r] = acc;
     }
+#else
+    unsigned int nt = std::thread::hardware_concurrency();
+    if (nt < 2u || M < 512) {
+        for (int r = 0; r < M; ++r) {
+            const float* wr = W.data() + (size_t)r * K;
+            float acc = 0.0f;
+            for (int j = 0; j < K; ++j) acc += wr[j] * x[j];
+            y[r] = acc;
+        }
+        return;
+    }
+    if (nt > 8u) nt = 8u;
+    std::vector<std::thread> pool;
+    pool.reserve(nt);
+    int chunk = (M + (int)nt - 1) / (int)nt;
+    for (unsigned int t = 0; t < nt; ++t) {
+        int r0 = (int)t * chunk;
+        int r1 = std::min(M, r0 + chunk);
+        if (r0 >= r1) break;
+        pool.emplace_back([&, r0, r1]() {
+            for (int r = r0; r < r1; ++r) {
+                const float* wr = W.data() + (size_t)r * K;
+                float acc = 0.0f;
+                for (int j = 0; j < K; ++j) acc += wr[j] * x[j];
+                y[r] = acc;
+            }
+        });
+    }
+    for (auto& th : pool) th.join();
+#endif
 }
 
 // Dequantize a PackedE8Matrix back to FP32 for exact CPU PPL verification
@@ -1022,7 +1054,7 @@ int main(int argc, char** argv) {
     }
 
     if (list_gpus) {
-        VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO}; app.apiVersion = VK_API_VERSION_1_2;
+        VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO}; app.apiVersion = VK_API_VERSION_1_1;
         VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; ici.pApplicationInfo = &app;
         VkInstance inst; VK_CHECK(vkCreateInstance(&ici, nullptr, &inst));
         uint32_t gcnt = 0; vkEnumeratePhysicalDevices(inst, &gcnt, nullptr);
