@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Dipolar E8 LLM v1.1.0 — Unified CLI (Vulkan 1.4 · Apple Metal · CUDA · WebGPU)
+Dipolar E8 LLM v1.2.0 — Unified CLI (Vulkan 1.1+/1.4 · Apple Metal · Android APK · CUDA · WebGPU)
 
 Usage:
     dipolar-llm doctor                                              # Print OS, compiler, Vulkan SDK, shader SHA-256 & Lean count
@@ -81,7 +81,7 @@ def build_chat_engine(out_exe):
 
 
 def cmd_doctor(_args):
-    print("=== dipolar-e8-llm v1.1.0 — Environment Doctor ===")
+    print("=== dipolar-e8-llm v1.2.0 — Environment Doctor ===")
     print(f"OS / Arch   : {platform.system()} {platform.release()} ({platform.machine()})")
     print(f"Python      : {sys.version.split()[0]} ({sys.executable})")
     print(f"Compilers   : g++={shutil.which('g++') or 'none'} | clang++={shutil.which('clang++') or 'none'}")
@@ -213,7 +213,7 @@ def cmd_verify(args):
 def main():
     ap = argparse.ArgumentParser(
         prog="dipolar_llm.py",
-        description="Dipolar E8 LLM v1.1.0 — LUT-Free Dense E8 + FWHT-64 (Vulkan 1.4 & Metal) CLI",
+        description="Dipolar E8 LLM v1.2.0 — LUT-Free Dense E8 + FWHT-64 (Vulkan 1.1+ & Metal) CLI",
     )
     sub = ap.add_subparsers(dest="command", required=True)
 

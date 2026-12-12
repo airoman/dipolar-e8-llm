@@ -1,16 +1,16 @@
-# Dipolar E8 LLM (`v1.1.0`) — LUT-Free Dense $`E_8`$ + `FWHT-64` LLM Engine (Vulkan · Apple Metal · CUDA · WebGPU)
+# Dipolar E8 LLM (`v1.2.0`) — LUT-Free Dense $`E_8`$ + `FWHT-64` GPU-Resident LLM Engine (Vulkan 1.1+ · Apple Metal · Android APK · CUDA · WebGPU)
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25101767.svg)](https://doi.org/10.5281/zenodo.25101767)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25101766.svg)](https://doi.org/10.5281/zenodo.25101766)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Lean 4](https://img.shields.io/badge/Lean_4-v4.36.0_·_35_Declarations_(34_Theorems_%2B_1_Lemma)_·_0_sorry-16a34a.svg)](lean_project/DipolarLLMKernels/)
-[![Vulkan 1.4 + Metal](https://img.shields.io/badge/Backends-Vulkan_1.4_%7C_Apple_Metal_%7C_CUDA_%7C_WGSL-dc2626.svg)](shaders/)
-[![Live AMD iGPU Chat](https://img.shields.io/badge/Live_AMD_iGPU_Chat-20.5–21.25_tok%2Fs_(4.625_bpw%2C_FWHT--64)_·_0_NaN-7c3aed.svg)](engine/dipolar_e8_chat_vulkan.cpp)
+[![Vulkan 1.1+ & Metal](https://img.shields.io/badge/Backends-Vulkan_1.1%2B_%7C_Apple_Metal_%7C_Android_APK_%7C_CUDA_%7C_WGSL-dc2626.svg)](shaders/)
+[![1-Submit GPU-Resident](https://img.shields.io/badge/1--Submit_GPU--Resident-214–325_tok%2Fs_RTX_%7C_24_tok%2Fs_AMD_iGPU_%7C_0_NaN-7c3aed.svg)](engine/dipolar_e8_gpu_resident.hpp)
 
-**End-to-end LUT-free Dense $`E_8`$ + `FWHT-64` lattice LLM inference (`3.625 / 4.625 bpw` production, `0 B LUT`, `0 NaN`) running LIVE on integrated AMD Radeon iGPUs (`20.49 tok/s` with `FWHT-64` / `21.25 tok/s` raw on a 2-CU desktop iGPU; `90 GB/s` eff on `Gemma-4-26B`), NVIDIA RTX (`1,256 GB/s` eff, `34.19 tok/s` chat), and native Apple Silicon Metal (Mac Mini M1–M4, `simd_sum` zero-LDS). On `Qwen2.5-0.5B-Instruct` (`2,257` tokens / `2,252` evaluated predictions, zero calibration data), `E8 + FWHT-64` (`4.625 bpw`, `0 B LUT`) achieves `PPL = 24.14` — beating real mainline `llama.cpp Q4_0 --pure` (`24.79`, `-2.6%`) and real mainline `llama.cpp IQ3_XXS` (`25.42`, `-5.0%`), while `3.625 bpw` cuts `Q3_0-style` PPL by `-41.3%` (`75.08` vs `128.01`) — backed by 35 machine-checked Lean 4 declarations (`34 theorems + 1 lemma`, `0 sorry`) and cross-language packing verification.**
+**End-to-end LUT-free Dense $`E_8`$ + `FWHT-64` lattice LLM inference (`3.625 / 4.625 bpw` production, `0 B LUT`, `0 NaN`) running via a 1-Submit/Token GPU-resident Vulkan 1.1+ engine on NVIDIA RTX (`214–325.4 tok/s` depending on burst/prompt length, `272.6 MB` VRAM incl. E8 LM-head), integrated 2-CU AMD Radeon iGPU (`23.99 tok/s` decode / `29.5 tok/s` prefill), a native `≈1.4 MB` Android ARM64 APK (verified live on Snapdragon 680 / Adreno 610: `7.74 tok/s` on `SmolLM2-135M`, `0 NaN`), and native Apple Silicon Metal (`engine/dipolar_e8_chat_metal.mm` with `--selftest`). On `Qwen2.5-0.5B-Instruct` (`2,257` tokens / `2,252` evaluated predictions, zero calibration data), `E8 + FWHT-64` (`4.625 bpw`, `272.6 MB` active VRAM incl. LM-head, `0 B LUT`) achieves `PPL = 24.14` — beating real mainline `llama.cpp Q4_0 --pure` (`24.79`, `335.8 MB`, `-2.6%`) and `llama.cpp IQ3_XXS` (`25.42`, `324.6 MB`, `-5.0%`), backed by 35 Lean 4 declarations (`34 theorems + 1 lemma`, `0 sorry`) compiled in CI.**
 
 > **What Is New — and What Is Not:**
 > - **Classical foundations (not claimed as new math):** The $`O(8)`$ table-free decoder is Conway–Sloane (1982); Hadamard incoherence rotation (`FWHT-64`) follows Walsh–Hadamard / QuIP# principles; the branchless `RMSNorm`/`AdamW` stabilizer is smooth Tikhonov regularization.
-> - **What this repository contributes:** (1) portable `0 B LUT` 64-weight SoA superblock GPU engineering across Vulkan 1.4 / Apple Metal / CUDA / WGSL with zero-overhead L1-cached `FWHT-64` (`1/8 = 2^-3` exact scaling), (2) 35 machine-checked Lean 4 contracts (`BitVec 32`, `FWHT-8/64` GEMV inner-product invariance, `0 NaN` analysis) + cross-language verification (`scripts/verify_lean_shader_golden.py`, C++ `--selftest`), and (3) a transparent empirical map against **real mainline `llama.cpp`** (`Q4_K_M`, `Q4_0 --pure`, `Q3_K_M`, `IQ3_XXS`, `Q2_K`): **`E8 + FWHT-64` (`4.625 bpw`) beats real `llama.cpp Q4_0` (`-2.6%`) and `IQ3_XXS` (`-5.0%`) with `0 B LUT`, while `llama.cpp`'s mixed-precision `Q4_K_M` (`21.69`, `379 MB`) still leads and pure 2-bit (`2.625 bpw`) still requires Hessian/iMatrix calibration on 0.5B models**.
+> - **What this repository contributes:** (1) portable `0 B LUT` 64-weight SoA superblock GPU engineering across Vulkan 1.1+ (1-submit/token GPU-resident + `≈1.4 MB` Android APK) / Apple Metal / CUDA / WGSL with `FWHT-64` (`-3.6%` speed cost on legacy engine: `20.49` vs `21.25 tok/s`), (2) 35 machine-checked Lean 4 declarations compiled in CI (`BitVec 32`, `FWHT-8` orthogonality/involution/RHT inner-product invariance, `0 NaN` analysis) + `--selftest` on Vulkan/Resident/Metal binaries, and (3) a reproducible empirical map against **real mainline `llama.cpp`** ([`scripts/run_llamacpp_baseline.ps1`](scripts/run_llamacpp_baseline.ps1)): **`E8 + FWHT-64` (`4.625 bpw`) beats real `llama.cpp Q4_0 --pure` (`-2.6%`) and `IQ3_XXS` (`-5.0%`) with `0 B LUT`, while `llama.cpp`'s mixed-precision `Q4_K_M` (`21.69`, `379.4 MB`) still leads and pure data-free 2-bit (`2.625 bpw`) still collapses on 0.5B models**.
 > - **Provenance & Self-Audit:** [`benchmarks/results/index.json`](benchmarks/results/index.json) · [`benchmarks/results/qwen25_llamacpp_external_ppl.csv`](benchmarks/results/qwen25_llamacpp_external_ppl.csv) · [`REPRODUCE.md`](REPRODUCE.md) · [`docs/THREATS_TO_VALIDITY.md`](docs/THREATS_TO_VALIDITY.md) · **[Device Compatibility Calculator](demo/can_my_device_run_this_llm.html)**.
 
 ![Live End-to-End Vulkan 1.4 Dense E8 Chat on Integrated AMD Radeon iGPU](figures/animations/05_live_amd_igpu_e8_chat.gif)
@@ -57,13 +57,17 @@ clang++ -O3 -std=c++20 -fobjc-arc -framework Metal -framework Foundation \
 ./bench_metal_macmini shaders/dipolar_e8_dense_gemv.metal
 ```
 
-#### Option D: Android (Termux ARM64, Zero-Root — Snapdragon Adreno · ARM Mali · Exynos Xclipse)
-*Prerequisites: [Termux](https://f-droid.org/packages/com.termux/) on Android 10+ with Vulkan 1.1+.*
+#### Option D: Android (Native `≈1.4 MB` APK or Zero-Root Termux — Snapdragon Adreno · ARM Mali · Exynos Xclipse)
+*Prerequisites: Android 10+ with Vulkan 1.1+ (`arm64-v8a`).*
 ```bash
+# 1. Native 1-Submit/Token GPU-Resident Android Chat APK (recommended, builds in CI):
+cd android && ./gradlew assembleDebug --no-daemon
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb push qwen2.5-0.5b-instruct-q8_0.gguf /sdcard/Android/data/com.dipolar.e8llm/files/model.gguf
+
+# 2. Zero-Root Termux CLI directly on the phone (also compiles the 1-Submit GPU-Resident engine):
 pkg update && pkg install -y git clang vulkan-headers vulkan-loader-android
-git clone https://github.com/airoman/dipolar-e8-llm.git
-cd dipolar-e8-llm
-bash scripts/build_android_termux.sh /path/to/qwen2.5-0.5b-instruct-q8_0.gguf
+bash scripts/build_android_termux.sh /path/to/model-q8_0.gguf
 ```
 
 #### Option E: No GPU / Zero-Install Check (Any PC, Mac, or Phone Browser)
@@ -93,7 +97,7 @@ dipolar-llm ppl
 # [Windows / Linux / macOS — NumPy] 30-layer residual cascade & Softmax KL eval on local Ollama GGUF:
 dipolar-llm cascade
 
-# [Windows / Linux / macOS — Lean 4] Verify all 31 Lean 4 declarations (30 theorems + 1 lemma, 0 sorry) & golden packing:
+# [Windows / Linux / macOS — Lean 4] Verify all 35 Lean 4 declarations (34 theorems + 1 lemma, 0 sorry) & golden packing:
 dipolar-llm verify
 ```
 
@@ -113,10 +117,10 @@ Unlike CUDA-only quantizers (`QuIP#`, `QTIP`, `Marlin`, `AWQ`, `ExLlamaV2`), Dip
 | **AMD Ryzen Mobile & Handheld APUs** | **Radeon 680M / 780M / 890M**, Ryzen AI 9 HX 370, **ROG Ally**, **Legion Go**, **Steam Deck** | **Vulkan 1.4** | `64–120 GB/s` | `[Projected]` `Llama-3-8B` (`3.6 GB` @ 3.625) @ `~17–22 tok/s`; `Gemma-4-26B-A4B` @ `~34 tok/s` | `[Projected]` |
 | **AMD Ryzen AI Max (Strix Halo)** | 32–128 GB Unified-Memory Mini-PCs & Laptops | **Vulkan 1.4** | `256 GB/s` | `[Projected]` `Qwen-2.5-32B` @ `~14 tok/s`; `Gemma-4-26B-A4B` @ `~95 tok/s` | `[Projected]` |
 | **AMD Discrete GPUs & Intel Arc** | Radeon RX 6600–9070, Core Ultra (Meteor/Lunar Lake), Arc A770 / B580 | **Vulkan 1.4** | `80–960 GB/s` | `[Projected]` Zero-CUDA native Vulkan 1.4 compute (Windows & Linux) | `[Projected]` |
-| **Android Flagship & Mid-Range** | **Snapdragon Adreno** (740/750/830/840), **ARM Mali / Immortalis**, **Exynos Xclipse** | **Vulkan 1.1+** (Termux/NDK) | `40–77 GB/s` (LPDDR5X) | `[Vulkan 1.1+ Ready]` Zero-root Termux script (`scripts/build_android_termux.sh`); targets `0.5B–3B` (`155 MB–1.5 GB`, `0 B LUT`) | `[Ready / Unbenchmarked]` |
+| **Android Phones (Vulkan 1.1+)** | **Snapdragon 680 / Adreno 610** *(measured)*; Adreno 740/830, Mali, Xclipse *(projected)* | **Vulkan 1.1+** (`≈1.4 MB` APK / Termux) | `17–77 GB/s` | **`[Measured 1 Device]`** Honor ALT-LX3 (`Adreno 610`): `SmolLM2-135M` **`7.74 tok/s`** (`74.3 MB`, `0 NaN`); `Qwen2.5-0.5B` **`2.83–3.6 tok/s`** (`272.6 MB`, `0 NaN`) | **`[APK CI + 1 Device]`** |
 | **Any Browser (Zero Install)** | Chrome / Edge / Safari (Desktop & Mobile) | **WebGPU (`.wgsl`)** | Device-dependent | Browser-side $`E_8`$ dequantization + interactive HTML labs | WGSL included |
 
-*\*Speeds marked **Measured Live** are directly timed on our RTX 5060 Ti and 2-CU AMD Radeon iGPU; other rows are memory-bandwidth projections (`tok/s ≈ effective_BW / active_model_bytes`). `4.625 bpw` and `3.625 bpw` run out-of-the-box in `v1.0.0`; `2.625 bpw` pairs with fused `FWHT-8` pre-rotation in `v1.1.0` for small/dense models.*
+*\*Speeds marked **Measured** are directly timed on our RTX 5060 Ti, 2-CU AMD Radeon iGPU, Apple M1 (GEMV only; live Metal chat tok/s pending), and Honor ALT-LX3 (Snapdragon 680 / Adreno 610); all other rows are memory-bandwidth projections (`tok/s ≈ 0.72 × BW / active_model_bytes`). `4.625 bpw` and `3.625 bpw` with `FWHT-64` are production in `v1.2.0`; `2.625 bpw` remains experimental on 0.5B models without Hessian/iMatrix calibration.*
 
 ---
 
@@ -126,11 +130,11 @@ Unlike CUDA-only quantizers (`QuIP#`, `QTIP`, `Marlin`, `AWQ`, `ExLlamaV2`), Dip
 
 | Device | Mode / Runtime | Active Weight VRAM | Prefill | Live Decode Speed | Output Fidelity |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **NVIDIA RTX 5060 Ti** | **1-Submit/Tok Dense $`E_8`$ `4.625 bpw` + `FWHT-64`** | **`272.61 MB`** *(incl. E8 LM-head)* | **`129.0 tok/s`** | **`325.43 tok/s`** *(9.5× vs v1.0!)* | Fluent English (`0 NaN`) |
-| **NVIDIA RTX 5060 Ti** | **1-Submit/Tok Dense $`E_8`$ `3.625 bpw` + `FWHT-64`** | **`229.96 MB`** *(incl. E8 LM-head)* | **`122.8 tok/s`** | **`169.68 tok/s`** | Coherent English (`0 NaN`) |
+| **NVIDIA RTX 5060 Ti** | **1-Submit/Tok Dense $`E_8`$ `4.625 bpw` + `FWHT-64`** | **`272.61 MB`** *(incl. E8 LM-head)* | **`129.0 tok/s`** | **`214–325.43 tok/s`** *(214 on 47-tok bursts; 325.43 on 64-tok greedy; 6.7×–9.5× vs v1.0)* | Fluent English (`0 NaN`) |
+| **NVIDIA RTX 5060 Ti** | **1-Submit/Tok Dense $`E_8`$ `3.625 bpw` + `FWHT-64`** | **`229.96 MB`** *(incl. E8 LM-head)* | **`122.8 tok/s`** | **`169.68 tok/s`** | Fluent on short prompts; degraded on complex reasoning (`PPL 75`, `0 NaN`) |
 | **AMD Radeon iGPU** (2-CU integrated) | **1-Submit/Tok Dense $`E_8`$ `4.625 bpw` + `FWHT-64`** | **`272.61 MB`** *(incl. E8 LM-head)* | **`29.5 tok/s`** | **`23.99 tok/s`** | **Identical greedy output** to RTX 5060 Ti (`0 NaN`) |
-| **AMD Radeon iGPU** (2-CU integrated) | **Dense $`E_8`$ `3.625 bpw` + `FWHT-64`** | **`154.63 MB`** | `16.3 tok/s` | **`16.28 tok/s`** | Coherent structured English (`0 NaN`) |
-| **Android Phone — Snapdragon 680 (`Adreno 610`, 2021 budget 4G)** | **Native `1.42 MB` Android APK (`android/`, Vulkan 1.1+, 1-Submit/Tok)** | **`74.3 MB`** (`SmolLM2-135M`) / **`272.6 MB`** (`Qwen2.5-0.5B`) | **`10.4 tok/s`** / `3.6 tok/s` | **`7.74 tok/s`** (`SmolLM2-135M`) / **`2.83 tok/s`** (`Qwen2.5-0.5B`) | **Verified live on physical Honor ALT-LX3 (`0 NaN`, clean EOS)** |
+| **AMD Radeon iGPU** (2-CU integrated) | **Dense $`E_8`$ `3.625 bpw` + `FWHT-64`** | **`154.63 MB`** | `16.3 tok/s` | **`16.28 tok/s`** | Fluent on short prompts; degraded on complex reasoning (`PPL 75`, `0 NaN`) |
+| **Android Phone — Snapdragon 680 (`Adreno 610`, 2021 budget 4G)** | **Native `≈1.4 MB` Android APK (`android/`, Vulkan 1.1+, 1-Submit/Tok)** | **`74.3 MB`** (`SmolLM2-135M`) / **`272.6 MB`** (`Qwen2.5-0.5B`) | **`10.4 tok/s`** / `3.6 tok/s` | **`7.74 tok/s`** (`SmolLM2-135M`) / **`2.83 tok/s`** (`Qwen2.5-0.5B`) | **Verified live on physical Honor ALT-LX3 (`0 NaN`, clean EOS)** |
 
 ### Exact 24-Layer Full-Model Perplexity on 2,257 Tokens (2,252 Evaluated Predictions) — Including Real Mainline `llama.cpp` External Baselines ([`qwen25_full_model_perplexity.csv`](benchmarks/results/qwen25_full_model_perplexity.csv), [`qwen25_llamacpp_external_ppl.csv`](benchmarks/results/qwen25_llamacpp_external_ppl.csv))
 
@@ -139,13 +143,13 @@ Unlike CUDA-only quantizers (`QuIP#`, `QTIP`, `Marlin`, `AWQ`, `ExLlamaV2`), Dip
 | `FP32` Reference (`Q8_0`) | Lossless 24-layer ref | `32.0 bpw` | `3.0400` | **`20.91`** | Ground-truth baseline (`chunk = 512`, `0 NaN`) |
 | `llama.cpp Q4_K_M` *(external)* | Mixed K-quant (`Q4_K`/`Q6_K`) | `379.4 MB` | `3.0769` | **`21.69`** | Mainline mixed-precision leader (larger file) |
 | `llama.cpp Q3_K_M` *(external)* | Mixed K-quant (`Q3_K`/`Q4_K`/`Q5_K`) | `339.0 MB` | `3.1746` | **`23.92`** | Mixed-precision (`Q3_K_M` is larger than `Q4_0` on 0.5B) |
-| **`dipolar-e8-llm` `E8 + FWHT-64` (`v1.1`)** | **Pure 24-layer $`E_8`$ + `FWHT-64` (`0 B LUT`)** | **`4.625 bpw`** (`197.3 MB` act.) | **`3.1840`** | **`24.14`** | **Beats real `llama.cpp Q4_0 --pure` (`-2.6%`) & `IQ3_XXS` (`-5.0%`) with `0 B LUT` and `0` calibration!** |
-| `llama.cpp Q4_0 --pure` *(external)* | Pure 24-layer `Q4_0` (`0 B LUT`) | `335.8 MB` (`4.50 bpw`) | `3.2105` | `24.79` | Real mainline `llama.cpp` pure 4-bit baseline |
+| **`dipolar-e8-llm` `E8 + FWHT-64` (`v1.2`)** | **Pure 24-layer $`E_8`$ + `FWHT-64` (`0 B LUT`)** | **`4.625 bpw`** (`272.6 MB` VRAM incl. E8 LM-head) | **`3.1840`** | **`24.14`** | **Beats real `llama.cpp Q4_0 --pure` (`-2.6%`, `335.8 MB`) & `IQ3_XXS` (`-5.0%`, `324.6 MB`) with `0 B LUT` and `0` calibration!** |
+| `llama.cpp Q4_0 --pure` *(external)* | Pure 24-layer `Q4_0` (`0 B LUT`) | `335.8 MB` (`4.50 bpw`) | `3.2105` | `24.79` | Real mainline `llama.cpp` pure 4-bit baseline ([`run_llamacpp_baseline.ps1`](scripts/run_llamacpp_baseline.ps1)) |
 | `llama.cpp IQ3_XXS` *(external)* | Mixed **LUT** I-quant (`iq3_xxs`/`iq4_nl`/`q5_0`) | `324.6 MB` | `3.2357` | `25.42` | Uses lookup-table grid + upgrades sensitive layers |
 | `Q4_0-style` *(internal symmetric)* | Pure 24-layer block-32 symmetric | `4.500 bpw` | `3.2464` | `25.70` | Internal symmetric 4-bit baseline (`+6.4%` worse than `E8+FWHT-64`) |
-| `E8 Raw` (`v1.0`, no `FWHT-64`) | Pure 24-layer $`E_8`$ (`0 B LUT`) | `4.625 bpw` | `3.2900` | `26.84` | `FWHT-64` cuts `E8` 4-bit PPL by `-10.1%` at ~0% speed cost |
+| `E8 Raw` (`v1.0`, no `FWHT-64`) | Pure 24-layer $`E_8`$ (`0 B LUT`) | `4.625 bpw` | `3.2900` | `26.84` | `FWHT-64` cuts `E8` 4-bit PPL by `-10.1%` at `-3.6%` legacy speed (`20.49` vs `21.25 tok/s`) |
 | `llama.cpp Q2_K` *(external)* | Mixed K-quant (`q2_K`/`q3_K`/`q4_K`) | `322.9 MB` | `3.3054` | `27.26` | Survives on 0.5B only by keeping key layers at 3–4 bit |
-| **`dipolar-e8-llm` `E8 + FWHT-64` (`v1.1`)** | **Pure 24-layer $`E_8`$ + `FWHT-64` (`0 B LUT`)** | **`3.625 bpw`** (`154.6 MB` act.) | **`4.3185`** | **`75.08`** | **Cuts `Q3_0-style` PPL by `-41.3%` (`-16.5%` vs `v1.0`); fluent live iGPU chat @ `16.28 tok/s`** |
+| **`dipolar-e8-llm` `E8 + FWHT-64` (`v1.2`)** | **Pure 24-layer $`E_8`$ + `FWHT-64` (`0 B LUT`)** | **`3.625 bpw`** (`230.0 MB` VRAM incl. E8 LM-head) | **`4.3185`** | **`75.08`** | **Cuts `Q3_0-style` PPL by `-41.3%` (`-16.5%` vs `v1.0`); fluent on short prompts, degraded on complex tasks** |
 | `E8 Raw` (`v1.0`, no `FWHT-64`) | Pure 24-layer $`E_8`$ (`0 B LUT`) | `3.625 bpw` | `4.4989` | `89.92` | `v1.0.0` baseline (`-29.8%` vs `Q3_0-style`) |
 | `Q3_0-style` *(internal symmetric)* | Pure 24-layer block-32 symmetric | `3.500 bpw` | `4.8521` | `128.01` | Internal symmetric 3-bit baseline |
 
@@ -186,7 +190,7 @@ Full 30-layer Pre-LN cascade ([`gemma4_30layer_cascade.csv`](benchmarks/results/
 
 ---
 
-## Lean 4 Machine-Checked Verification (`31` Declarations = `30` Theorems + `1` Lemma, `0 sorry`)
+## Lean 4 Machine-Checked Verification (`35` Declarations = `34` Theorems + `1` Lemma, `0 sorry`)
 
 - **[`NormalizationAndE8Invariants.lean`](lean_project/DipolarLLMKernels/NormalizationAndE8Invariants.lean) (8 theorems + 1 helper lemma `int_sq_sub_even`):** `dipolarRMSNorm` global bound $`\frac{1}{2\varepsilon}`$, `dipolarAdamWStep` bound, $`D_8`$/$`E_8`$ even-norm parity, minimum shell $`\ge 2`$, Type-I/II witnesses.
 - **[`TransformerRoPEAndSoftmaxInvariants.lean`](lean_project/DipolarLLMKernels/TransformerRoPEAndSoftmaxInvariants.lean) (7 theorems):** Exact 2D RoPE isometry, trig-free Rational Cayley RoPE, FWHT-2/FWHT-4 energy scaling, Softmax shift invariance & simplex validity, `HasDerivAt` of dipolar RMSNorm.

@@ -490,14 +490,45 @@ int main(int argc, char** argv) {
         std::string gguf_path, metal_path = "shaders/dipolar_e8_dense_gemv.metal";
         std::string prompt = "Explain in two clear sentences how Apple Silicon unified memory runs local LLMs.";
         int bits = 4, fwht_block = 64, max_tokens = 64;
+        bool run_selftest = false;
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
-            if (a == "--gguf" && i + 1 < argc) gguf_path = argv[++i];
+            if (a == "--selftest") run_selftest = true;
+            else if (a == "--gguf" && i + 1 < argc) gguf_path = argv[++i];
             else if (a == "--metal" && i + 1 < argc) metal_path = argv[++i];
             else if (a == "--bits" && i + 1 < argc) bits = atoi(argv[++i]);
             else if (a == "--fwht" && i + 1 < argc) fwht_block = atoi(argv[++i]);
             else if (a == "--max-tokens" && i + 1 < argc) max_tokens = atoi(argv[++i]);
             else if (a == "--prompt" && i + 1 < argc) prompt = argv[++i];
+        }
+        if (run_selftest) {
+            // Live Metal GPU vs CPU FP32 reference selftest (64x128, 4-bit & 3-bit, FWHT-64, 0 NaN)
+            MetalEngine mtl; mtl.init(metal_path);
+            const uint32_t M = 64, K = 128;
+            std::vector<float> W(M * K), x(K), y_ref(M), y_gpu(M);
+            for (uint32_t i = 0; i < M * K; ++i) W[i] = sinf((float)i * 0.137f) * 0.5f + cosf((float)i * 0.041f) * 0.3f;
+            for (uint32_t r = 0; r < M; ++r) W[r * K + (r * 7u) % K] *= 8.0f;
+            for (uint32_t i = 0; i < K; ++i) x[i] = cosf((float)i * 0.073f);
+            for (uint32_t r = 0; r < M; ++r) {
+                float acc = 0.0f; for (uint32_t j = 0; j < K; ++j) acc += W[r * K + j] * x[j]; y_ref[r] = acc;
+            }
+            for (uint32_t b : {4u, 3u}) {
+                auto pm = pack_dense_e8(W.data(), M, K, b, 64u, DIPOLAR_FWHT64_SIGN_MASK);
+                auto gm = mtl.upload(pm);
+                mtl.gemv1(gm, x.data(), y_gpu.data());
+                double dot = 0.0, nr = 0.0, ng = 0.0; int nf = 0;
+                for (uint32_t r = 0; r < M; ++r) {
+                    if (!std::isfinite(y_gpu[r])) nf++;
+                    dot += (double)y_ref[r] * y_gpu[r]; nr += (double)y_ref[r] * y_ref[r]; ng += (double)y_gpu[r] * y_gpu[r];
+                }
+                double cos_sim = dot / (sqrt(nr * ng) + 1e-12);
+                double min_cos = (b == 4u) ? 0.990 : 0.940;
+                printf("[Metal Selftest] %s | Dense E8 %u-bit + FWHT-64 (64x128) | CosSim=%.5f (min %.3f) | NaN=%d\n",
+                       mtl.gpu_name.c_str(), b, cos_sim, min_cos, nf);
+                if (nf != 0 || cos_sim < min_cos) { fprintf(stderr, "[Metal Selftest] FAIL!\n"); return 1; }
+            }
+            printf("[Metal Selftest] PASS: Live Apple Metal GPU GEMV matches CPU FP32 reference!\n");
+            return 0;
         }
         GGUFModel m;
         if (!m.load_header(gguf_path)) { fprintf(stderr, "Failed to load GGUF: %s\n", gguf_path.c_str()); return 1; }

@@ -1,4 +1,4 @@
-name: CI — Build Engine, spirv-val, Selftest, Cross-Lang & Lean 4 Audit
+name: CI — Vulkan Resident + Legacy, Metal, Android APK & Lean 4 Build
 
 on:
   push:
@@ -7,7 +7,8 @@ on:
     branches: [main]
 
 jobs:
-  verify:
+  vulkan_and_audit:
+    name: Vulkan Shaders, Resident & Legacy Engines, Cross-Lang & Audit
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,7 +16,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libvulkan-dev glslang-tools spirv-tools g++
-      - name: Validate all Vulkan 1.4 GLSL compute shaders & committed SPIR-V binaries
+      - name: Validate all Vulkan GLSL compute shaders & committed SPIR-V binaries
         run: |
           for f in shaders/*.comp; do
             echo "Compiling $f ..."
@@ -26,17 +27,22 @@ jobs:
             echo "Validating committed $spv ..."
             spirv-val "$spv"
           done
-      - name: Compile C++20 Vulkan 1.4 Engine & Run Binary --selftest
+      - name: Build & Selftest Legacy Vulkan Engine (v1.1)
         run: |
-          g++ -O3 -fopenmp -std=c++20 engine/dipolar_e8_chat_vulkan.cpp -lvulkan -o /tmp/dipolar_e8_chat
+          g++ -O3 -fopenmp -std=c++20 -pthread engine/dipolar_e8_chat_vulkan.cpp -lvulkan -o /tmp/dipolar_e8_chat
           /tmp/dipolar_e8_chat --selftest
+      - name: Build & Selftest GPU-Resident 1-Submit/Token Engine (v1.2)
+        run: |
+          g++ -O3 -std=c++20 -pthread engine/dipolar_e8_resident_cli.cpp -lvulkan -o /tmp/dipolar_e8_resident
+          /tmp/dipolar_e8_resident --selftest
+          ! /tmp/dipolar_e8_resident --fwht 8
       - name: Run Python Verifiers, Doctor & Cross-Language Contract Check
         run: |
           python3 python/dipolar_llm_kernels.py
           python3 scripts/verify_lean_shader_golden.py
           python3 dipolar_llm.py doctor
           python3 dipolar_llm.py verify --no-lean
-      - name: Audit canonical Apache-2.0 LICENSE, NOTICE, results/index.json & CSVs
+      - name: Audit Apache-2.0 LICENSE, NOTICE, results/index.json, CSVs & 35 Lean 4 Decls
         run: |
           test $(wc -c < LICENSE) -gt 10000
           grep -q "END OF TERMS AND CONDITIONS" LICENSE
@@ -49,9 +55,49 @@ jobs:
           test -s benchmarks/results/qwen25_llamacpp_external_ppl.csv
           test -s benchmarks/eval_corpus_2k.txt
           test -s engine/dipolar_e8_chat_metal.mm
-      - name: Audit all 35 Lean 4 declarations (34 theorems + 1 lemma, 0 sorry)
-        run: |
           ! grep -rnE "\b(sorry|admit|axiom|native_decide)\b" lean_project/DipolarLLMKernels*
           COUNT=$(grep -rnE "^\s*(theorem|lemma)\s+" lean_project/DipolarLLMKernels/ | wc -l)
           echo "Lean 4 declarations found: $COUNT"
           test "$COUNT" -eq 35
+
+  lean4_proofs:
+    name: Lean 4 Real Compilation (35 Declarations, 0 sorry)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install elan & build DipolarLLMKernels with cached Mathlib
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          export PATH="$HOME/.elan/bin:$PATH"
+          cd lean_project
+          lake exe cache get
+          lake build DipolarLLMKernels
+
+  macos_metal_compile:
+    name: macOS Apple Metal Chat & Bench Compile Check
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile native Objective-C++ Metal Chat & Benchmark
+        run: |
+          clang++ -O3 -std=c++20 -fobjc-arc -framework Metal -framework Foundation \
+            engine/dipolar_e8_chat_metal.mm -o /tmp/dipolar_e8_chat_metal
+          clang++ -O3 -std=c++20 -fobjc-arc -framework Metal -framework Foundation \
+            engine/bench_metal_macmini.mm -o /tmp/bench_metal_macmini
+
+  android_apk:
+    name: Android ARM64 Vulkan 1.1+ APK Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android NDK 27.2.12479018 & build app-debug.apk
+        run: |
+          yes | "${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "cmake;3.22.1" "platforms;android-34" > /dev/null
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          ls -lh app/build/outputs/apk/debug/app-debug.apk

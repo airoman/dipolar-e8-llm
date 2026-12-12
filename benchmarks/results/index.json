@@ -1,6 +1,7 @@
 {
   "repository": "https://github.com/airoman/dipolar-e8-llm",
-  "version": "1.1.0",
+  "version": "1.2.0",
+  "concept_doi": "10.5281/zenodo.25101766",
   "date": "2026-12-11",
   "entries": [
     {

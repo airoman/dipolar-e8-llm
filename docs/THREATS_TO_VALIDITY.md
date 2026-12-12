@@ -1,16 +1,21 @@
-# Threats to Validity & Honest Scope (`v1.0.0`)
+# Threats to Validity & Honest Scope (`v1.2.0`)
 
-To make independent evaluation straightforward, we explicitly document the methodological boundaries of `v1.0.0`:
+To make independent evaluation straightforward, we explicitly document the methodological boundaries of `v1.2.0`:
 
-1. **Single Small Model for Full-Model Perplexity (`Qwen2.5-0.5B-Instruct`):**
-   - Full 24-layer perplexity is currently measured on `Qwen2.5-0.5B-Instruct` (`2,257` tokens / `2,252` evaluated predictions from `benchmarks/eval_corpus_2k.txt`). Larger models (`7B–32B`) are evaluated at layer-level and 30-layer residual cascade (`Gemma-4-26B-A4B`), not yet end-to-end WikiText-2.
-2. **Internal Block-32 Symmetric Baselines (`Q4_0-style / Q3_0-style / Q2_0-style`):**
-   - Our `Q4_0-style`, `Q3_0-style`, and `Q2_0-style` baselines use an internal block-32 symmetric FP16-scale quantizer (`[-qmax, qmax]`) inside the identical C++ Transformer pipeline. They are **not** `llama.cpp`'s asymmetric `Q4_0` (`[-8, 7]`) or `Q4_K_M` super-quantizers. Direct comparison against external `llama.cpp` binaries is planned for `v1.1.0`.
-3. **No Hadamard Pre-Rotation (`FWHT-8`) Yet in the End-to-End Packer:**
-   - Without `FWHT-8` incoherence pre-rotation, `E8 4.625 bpw` trails `Q4_0-style` slightly on raw 4-bit PPL (`26.84` vs `25.70`, `+4.5%`), and raw `2.625 bpw` collapses on tiny `0.5B` layers (as does `Q2_0-style`). Therefore `2.625 bpw` is explicitly **out of scope for `v1.0.0` chat** until `FWHT-8` is fused in `v1.1.0`.
-4. **Executable Specification vs. Compiler Refinement in Lean 4:**
-   - Our 31 Lean 4 declarations (`30 theorems + 1 lemma`) certify a `BitVec 32` / `ℝ` mathematical specification of the packing layouts and kernel bounds, **not** formal compiler refinement of SPIR-V, GLSL, or Apple Metal machine code. Cross-language consistency is checked via `scripts/verify_lean_shader_golden.py` and `engine/dipolar_e8_chat_vulkan.cpp --selftest`, while FP32 `0 NaN` safety is verified empirically via VRAM readback.
-5. **Measured vs. Projected Hardware Entries:**
-   - Only **NVIDIA RTX 5060 Ti** and **AMD Radeon(TM) Graphics (2-CU iGPU)** are hardware-measured in `v1.0.0`. All Apple Silicon (M1–M4), AMD 780M/890M/Strix Halo, Steam Deck, and Intel Arc rows in the README are memory-bandwidth projections clearly labeled `[Projected]`.
-6. **Isolated `13.941×` Speedup Baseline:**
+1. **Single Small Model for Full-Model Perplexity (`Qwen2.5-0.5B-Instruct`, `2,252` Predictions):**
+   - Full 24-layer perplexity is measured on `Qwen2.5-0.5B-Instruct` (`2,257` tokens / `2,252` evaluated predictions from `benchmarks/eval_corpus_2k.txt`). Larger models (`1.5B–32B`) on WikiText-2 (`≥10k` tokens) are not yet evaluated end-to-end; `Gemma-4-26B-A4B` is evaluated at layer-level and 30-layer residual cascade (`scripts/eval_gemma4_30layer_cascade.py`).
+2. **External `llama.cpp` Comparison Nuances (`scripts/run_llamacpp_baseline.ps1`):**
+   - `E8 + FWHT-64` (`4.625 bpw`, `272.6 MB` active VRAM incl. E8 LM-head, `0 B LUT`, zero calibration) beats real mainline `llama.cpp Q4_0 --pure` (`24.79` vs `24.14`, `335.8 MB` file) and `llama.cpp IQ3_XXS` (`25.42`, `324.6 MB` file).
+   - However, `llama.cpp`'s mixed-precision `Q4_K_M` (`21.69`, `379.4 MB`) and `Q3_K_M` (`23.92`, `339.0 MB`) still lead on PPL because they upgrade sensitive tensors to higher bit-widths. All `llama.cpp` runs are reproducible via `scripts/run_llamacpp_baseline.ps1` without `imatrix`.
+3. **3-Bit (`3.625 bpw`) Quality Degradation & 2-Bit (`2.625 bpw`) Collapse on `0.5B`:**
+   - At `3.625 bpw`, `E8 + FWHT-64` cuts PPL by `-41.3%` vs `Q3_0-style` (`75.08` vs `128.01`), but `PPL = 75` still yields degraded/repetitive output on complex prompts on a tiny `0.5B` model (fluent on some short prompts, degraded on others).
+   - At `2.625 bpw`, `FWHT-64` lowers raw `E8` PPL from `6.74M` to `1.49M`, which is **still collapsed** end-to-end on `0.5B` without Hessian/GPTQ/iMatrix calibration. `2.625 bpw` remains **experimental**.
+4. **Throughput Variance Across Burst Lengths (`RTX 5060 Ti`):**
+   - Our `1-Submit/Token` GPU-resident engine achieved `325.43 tok/s` on a `64`-token greedy decode on `RTX 5060 Ti`, while independent runs on `47`-token bursts measured `~214 tok/s` (`~6.7×–9.5×` over `v1.0.0`). Throughput varies with GPU clock boost state, prompt length, and decode length.
+5. **Executable Specification vs. Compiler Refinement in Lean 4:**
+   - Our 35 Lean 4 declarations (`34 theorems + 1 lemma`, compiled in CI via `lake build DipolarLLMKernels`) certify `BitVec 32` packing layouts, `FWHT-8` orthogonality/involution/RHT inner-product invariance, and `RMSNorm`/`AdamW` real-analysis bounds — **not** formal compiler refinement of SPIR-V or Metal machine code. `scripts/verify_lean_shader_golden.py` performs source-pattern + golden-vector checks (not live GPU execution); numerical accuracy is verified by `--selftest` on both Vulkan and Metal binaries.
+6. **Platform Coverage Gaps:**
+   - **Apple Silicon Metal:** `engine/dipolar_e8_chat_metal.mm` compiles in macOS CI and includes `--selftest`, and `bench_metal_macmini.mm` was measured on Apple M1 (`32.4 GB/s` physical BW @ `16384²`, `0 NaN` in `v1.0`), but **live Metal chat `tok/s` has not yet been measured on M1–M4 hardware**.
+   - **Android:** The `≈1.4 MB` APK builds reproducibly in CI and ran live on one physical device (**Honor ALT-LX3 / Snapdragon 680 / Adreno 610**: `7.74 tok/s` on `SmolLM2-135M`, `2.83–3.6 tok/s` on `Qwen2.5-0.5B`, `0 NaN`); flagship Adreno 740/830 and Mali rows remain projections.
+7. **Isolated `13.941×` Speedup Baseline:**
    - The `13.941×` isolated kernel speedup compares Conway–Sloane's $O(8)$ table-free decoder against a **240-root brute-force codebook scan**, not against QuIP# or QTIP's CUDA LUT kernels.

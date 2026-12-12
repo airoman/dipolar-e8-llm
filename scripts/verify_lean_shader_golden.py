@@ -73,7 +73,7 @@ def main():
         [
             ("Lean 4 FWHT-8 involution", r"theorem\s+fwht8_involution"),
             ("Lean 4 FWHT-8 RHT inner product", r"theorem\s+fwht8_rht_inner_product_preserving"),
-            ("Lean 4 FWHT-64 spike bound", r"theorem\s+fwht64_single_spike_incoherence"),
+            ("Lean 4 FWHT-8 RHT involution", r"theorem\s+fwht8_rht_involution"),
         ],
     )
 

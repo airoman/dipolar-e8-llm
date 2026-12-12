@@ -1,19 +1,36 @@
-# Reproducibility Guide (`dipolar-e8-llm` v1.0.0)
+# Reproducibility Guide (`dipolar-e8-llm` v1.2.0)
 
-Every headline number in `README.md` and `benchmarks/results/index.json` can be reproduced independently with the 6 commands below.
+Every headline number in `README.md`, `benchmarks/results/index.json`, `qwen25_full_model_perplexity.csv`, and `qwen25_llamacpp_external_ppl.csv` can be reproduced independently with the commands below.
 
 | Step | Command | Prerequisites | Approx. Time | Exact Expected Output |
 | :---: | :--- | :--- | :---: | :--- |
-| **1** | `python dipolar_llm.py doctor` | Python 3.9+ | `< 2 s` | Prints OS, compiler, Vulkan SDK, `dipolar_e8_dense_gemv.spv` SHA-256, `Lean 4 Decls: 31 (30 theorems + 1 lemma)`, `[Doctor] PASS` |
+| **1** | `python dipolar_llm.py doctor` | Python 3.9+ | `< 2 s` | Prints OS, compiler, Vulkan SDK, `dipolar_e8_dense_gemv.spv` SHA-256, `Lean 4 Decls: 35 (34 theorems + 1 lemma)`, `[Doctor] PASS` |
 | **2** | `python python/dipolar_llm_kernels.py` | Python 3.9+ (zero deps) | `~3 s` | `Scalar Z^8 MSE: 0.083637` vs `E8 MSE: 0.071381 (-14.65% MSE)`, `Non-Finite: 0` |
-| **3** | `python dipolar_llm.py verify --no-lean` | Python 3.9+ | `< 2 s` | `Declarations: 31 (30 theorems + 1 lemma) \| forbidden tokens: 0` + `[Cross-Lang Check] PASS: Lean 4 <-> GLSL <-> Metal <-> C++` |
-| **4** | `g++ -O3 -fopenmp -std=c++20 engine/dipolar_e8_chat_vulkan.cpp -lvulkan -o chat && ./chat --selftest` | Vulkan SDK + C++20 compiler | `~5 s` | `[Selftest] Dense E8 4-bit (64x128) \| CosSim>=0.990 \| NaN=0`, `3-bit \| CosSim>=0.960 \| NaN=0`, `[Selftest] PASS` |
-| **5** | `ollama pull qwen2.5:0.5b-instruct-q8_0 && dipolar-llm chat --gpu 1 --bits 4` | Ollama + Vulkan GPU | `~10 s` | Active Weight VRAM: `197.29 MB (0 B LUT)`, coherent 47-token response, `Non-Finite: 0` (`~17–21.25 tok/s` on 2-CU AMD iGPU; `~34 tok/s` on RTX 5060 Ti) |
-| **6** | `dipolar-llm ppl --corpus benchmarks/eval_corpus_2k.txt` | Ollama (`qwen2.5:0.5b-instruct-q8_0`) | `~8 min` (CPU OpenMP) | `2,257 tokens (2,252 evaluated predictions)`: `FP32 = 20.905`, `E8_4.625 = 26.843`, `Q4_0-style = 25.697`, `E8_3.625 = 89.916`, `Q3_0-style = 128.008 (-29.8%)`, `NaN = 0` |
+| **3** | `python dipolar_llm.py verify --no-lean` | Python 3.9+ | `< 2 s` | `Declarations: 35 (34 theorems + 1 lemma) \| forbidden tokens: 0` + `[Cross-Lang Check] PASS: Lean 4 <-> GLSL <-> Metal <-> C++` |
+| **4** | `g++ -O3 -std=c++20 -pthread engine/dipolar_e8_resident_cli.cpp -lvulkan -o resident && ./resident --selftest` | Vulkan SDK + C++20 compiler | `~4 s` | `FWHT-64 RHT involution max error = 1.788e-07`, `4-bit FWHT=64 CosSim=0.99888`, `3-bit FWHT=64 CosSim=0.99100`, `NaN=0`, `[Resident Selftest] PASS` |
+| **5** | `ollama pull qwen2.5:0.5b-instruct-q8_0 && ./resident --gguf <blob> --gpu 0 --bits 4 --fwht 64 --max-tokens 64` | Ollama + Vulkan 1.1+ GPU | `~10 s` | Active VRAM: `272.61 MB` (incl. E8 LM-head, `0 B LUT`), `Non-Finite: 0`, `~214–325 tok/s` on RTX 5060 Ti (burst/length dependent) and `~24.0 tok/s` on 2-CU AMD iGPU |
+| **6** | `dipolar-llm ppl --corpus benchmarks/eval_corpus_2k.txt` | Ollama (`qwen2.5:0.5b-instruct-q8_0`) | `~10 min` (CPU OpenMP) | `2,257 tokens (2,252 evaluated predictions)`: `FP32 = 20.905`, **`E8_FWHT64_4.625 = 24.144`**, `E8_Raw_4.625 = 26.843`, `Q4_0-style = 25.697`, **`E8_FWHT64_3.625 = 75.078`**, `E8_Raw_3.625 = 89.916`, `Q3_0-style = 128.008`, `NaN = 0` |
+| **7** | `pwsh scripts/run_llamacpp_baseline.ps1` | Mainline `llama-quantize` + Q8_0 GGUF | `~8 min` | `llama.cpp_Q4_K_M = 21.690`, `llama.cpp_Q3_K_M = 23.917`, `llama.cpp_Q4_0_pure = 24.790`, `llama.cpp_IQ3_XXS = 25.423`, `llama.cpp_Q2_K = 27.261` |
 
-## Full Lean 4 Proof Rebuild (Optional)
-Requires Lean 4 (`v4.36.0`) and `lake`:
+## Apple Silicon Metal Verification (macOS)
 ```bash
-cd lean_project && lake build
+clang++ -O3 -std=c++20 -fobjc-arc -framework Metal -framework Foundation \
+    engine/dipolar_e8_chat_metal.mm -o dipolar_e8_chat_metal
+./dipolar_e8_chat_metal --selftest --metal shaders/dipolar_e8_dense_gemv.metal
+dipolar-llm chat --bits 4 --prompt "Explain Apple Silicon unified memory."
 ```
-Expected result: `0` errors, `0` warnings, `0` occurrences of `sorry`, `admit`, `axiom`, or `native_decide`.
+
+## Android ARM64 Vulkan 1.1+ APK Build
+```bash
+cd android && ./gradlew assembleDebug --no-daemon
+# Produces android/app/build/outputs/apk/debug/app-debug.apk (~1.4 MB)
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb push <model-q8_0.gguf> /sdcard/Android/data/com.dipolar.e8llm/files/model.gguf
+```
+
+## Full Lean 4 Proof Rebuild
+Requires Lean 4 (`v4.36.0`) and `lake` (also executed in GitHub Actions CI):
+```bash
+cd lean_project && lake exe cache get && lake build DipolarLLMKernels
+```
+Expected result: `0` errors, `35` declarations (`34` theorems + `1` lemma), `0` occurrences of `sorry`, `admit`, `axiom`, or `native_decide`.

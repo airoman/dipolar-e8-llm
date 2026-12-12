@@ -1,12 +1,13 @@
 # Changelog
 
-## [1.2.0-dev / Scenario B + Android APK] — 2026-12-11
+## [1.2.0] — 2026-12-11
 ### Added
 - **100% GPU-Resident Single-CommandBuffer Vulkan 1.1+ Engine (`engine/dipolar_e8_gpu_resident.hpp`, `shaders/dipolar_e8_transformer_ops.comp`, `engine/dipolar_e8_resident_cli.cpp`):**
-  - Eliminates all 168 per-layer CPU↔GPU syncs per token — runs all 24 Transformer layers, Dipolar RMSNorm (`0 NaN`), `FWHT-64`, NeoX & Llama interleaved RoPE, GPU KV-cache, Online Streaming GQA Attention, overflow-proof `SiLU`, Residual Add, Dense $E_8$ GPU LM-head, and GPU Argmax in **1 single `vkQueueSubmit`** (8 bytes read back per token).
-  - **9.5× Desktop Speedup (`Qwen2.5-0.5B-Instruct`, `4.625 bpw E8 + FWHT-64`, `0 B LUT`, `0 NaN`):** **NVIDIA RTX 5060 Ti** jumps from `34.19` → **`325.43 tok/s`** (`129.0 tok/s` prefill, `272.6 MB` VRAM incl. LM-head); **2-CU AMD Radeon iGPU** reaches **`23.99 tok/s`** decode / **`29.5 tok/s`** prefill (character-for-character identical output, `0 NaN`).
+  - Eliminates all 168 per-layer CPU↔GPU syncs per token — runs all 24 Transformer layers, Dipolar RMSNorm (`0 NaN`), `FWHT-64`, NeoX & Llama interleaved RoPE, GPU KV-cache, Online Streaming GQA Attention, overflow-proof `SiLU`, Residual Add, Dense $E_8$ GPU LM-head, and GPU Argmax in **1 single `vkQueueSubmit`** (8 bytes read back per token). Includes `--selftest` and explicit rejection of unsupported `--fwht` values.
+  - **6.7×–9.5× Desktop Speedup (`Qwen2.5-0.5B-Instruct`, `4.625 bpw E8 + FWHT-64`, `0 B LUT`, `0 NaN`):** **NVIDIA RTX 5060 Ti** reaches **`214–325.43 tok/s`** (`214.05` on 47-tok bursts; `325.43` on 64-tok greedy, `272.6 MB` VRAM incl. LM-head); **2-CU AMD Radeon iGPU** reaches **`23.99 tok/s`** decode / **`29.5 tok/s`** prefill (`0 NaN`).
 - **16-Row Coalesced + `shared s_x[1024]` Mobile/iGPU GEMV Shader (`shaders/dipolar_e8_dense_gemv.comp`):** Raises lane occupancy from `43.7%` → `87.5%` on `D = 896` (`2.6×–3.4×` speedup on budget mobile GPUs).
-- **Native Zero-Bloat Android Chat APK (`android/`, `1.42 MB`, `arm64-v8a`, Vulkan 1.1+, zero root):** Verified live on a real **Qualcomm Snapdragon 680 / Adreno 610** (`Honor ALT-LX3`) running `Qwen2.5-0.5B-Instruct` (`2.83–3.7 tok/s`, `0 NaN`, `272.6 MB` VRAM) and `SmolLM2-135M-Instruct`.
+- **Native Zero-Bloat Android Chat APK (`android/`, `≈1.4 MB`, `arm64-v8a`, Vulkan 1.1+, zero root):** Built in CI (`./gradlew assembleDebug`); verified live on a physical **Qualcomm Snapdragon 680 / Adreno 610** (`Honor ALT-LX3`): `SmolLM2-135M` **`7.74 tok/s`** (`74.3 MB` VRAM, `0 NaN`) and `Qwen2.5-0.5B` **`2.83–3.6 tok/s`** (`272.6 MB` VRAM, `0 NaN`). Termux script (`scripts/build_android_termux.sh`) also builds the fast GPU-resident engine.
+- **Native Apple Metal `--selftest`, Reproducible `scripts/run_llamacpp_baseline.ps1`, Full Multi-Platform CI (`resident`, `Lean 4 lake build`, `macOS Metal compile`, `Android APK`), and Replaced Trivial Theorem 34 with `fwht8_rht_involution` (`35` Declarations, `0 sorry`).**
 
 ## [1.1.0] — 2026-12-11
 ### Added
