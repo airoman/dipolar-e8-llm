@@ -1,9 +1,9 @@
 cff-version: 1.2.0
 message: "If you use these GPU LLM kernels or Lean 4 proofs, please cite this repository."
 type: software
-title: "Dipolar E8 LLM: LUT-Free Dense E8 + FWHT-64 1-Submit/Token GPU-Resident LLM Engine (Vulkan 1.1+, Apple Metal, Android APK; 35 Lean 4 Declarations)"
-version: "1.2.0"
-date-released: "2026-12-11"
+title: "Dipolar E8 LLM: LUT-Free Dense E8 + FWHT-64 1-Submit/Token GPU-Resident LLM Engine & OpenAI Server (Vulkan 1.1+, Apple Metal, Android APK; 39 Lean 4 Declarations)"
+version: "1.3.0"
+date-released: "2026-12-12"
 license: "Apache-2.0"
 doi: "10.5281/zenodo.25101766"
 repository-code: "https://github.com/airoman/dipolar-e8-llm"

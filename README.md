@@ -1,12 +1,12 @@
-# Dipolar E8 LLM (`v1.2.0`) — LUT-Free Dense $`E_8`$ + `FWHT-64` GPU-Resident LLM Engine (Vulkan 1.1+ · Apple Metal · Android APK · CUDA · WebGPU)
+# Dipolar E8 LLM (`v1.3.0`) — LUT-Free Dense $`E_8`$ + `FWHT-64` GPU-Resident LLM Engine & OpenAI Server (Vulkan 1.1+ · Apple Metal · Android APK · CUDA · WebGPU)
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25101766.svg)](https://doi.org/10.5281/zenodo.25101766)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Lean 4](https://img.shields.io/badge/Lean_4-v4.36.0_·_35_Declarations_(34_Theorems_%2B_1_Lemma)_·_0_sorry-16a34a.svg)](lean_project/DipolarLLMKernels/)
-[![Vulkan 1.1+ & Metal](https://img.shields.io/badge/Backends-Vulkan_1.1%2B_%7C_Apple_Metal_%7C_Android_APK_%7C_CUDA_%7C_WGSL-dc2626.svg)](shaders/)
-[![1-Submit GPU-Resident](https://img.shields.io/badge/1--Submit_GPU--Resident-214–325_tok%2Fs_RTX_%7C_59.1_tok%2Fs_Apple_M1_%7C_19.6–24_tok%2Fs_AMD_iGPU_%7C_0_NaN-7c3aed.svg)](engine/dipolar_e8_gpu_resident.hpp)
+[![Lean 4](https://img.shields.io/badge/Lean_4-v4.36.0_·_39_Declarations_(38_Theorems_%2B_1_Lemma)_·_0_sorry-16a34a.svg)](lean_project/DipolarLLMKernels/)
+[![Vulkan 1.1+ & Metal](https://img.shields.io/badge/Backends-Vulkan_1.1%2B_%7C_Apple_Metal_%7C_Android_APK_%7C_OpenAI_API-dc2626.svg)](shaders/)
+[![1-Submit GPU-Resident](https://img.shields.io/badge/1--Submit_GPU--Resident-214–393_tok%2Fs_RTX_%7C_59.1_tok%2Fs_Apple_M1_%7C_24–84_tok%2Fs_AMD_iGPU_%7C_0_NaN-7c3aed.svg)](engine/dipolar_e8_gpu_resident.hpp)
 
-**End-to-end LUT-free Dense $`E_8`$ + `FWHT-64` lattice LLM inference (`3.625 / 4.625 bpw` production, `0 B LUT`, `0 NaN`) running via a 1-Submit/Token GPU-resident engine across NVIDIA RTX (`214–325.4 tok/s`, `272.6 MB` VRAM incl. E8 LM-head), native Apple Silicon Metal on a fanless MacBook Air M1 (`59.05 tok/s` decode / `70.9 tok/s` prefill over 256 tokens, `0 NaN`, zero Vulkan/MoltenVK), integrated 2-CU AMD Radeon iGPU (`19.6–23.99 tok/s` decode / `29.5 tok/s` prefill), and a native `≈1.4 MB` Android ARM64 APK (verified live on Snapdragon 680 / Adreno 610: `7.74 tok/s` on `SmolLM2-135M`, `0 NaN`). On `Qwen2.5-0.5B-Instruct` (`2,257` tokens / `2,252` evaluated predictions, zero calibration data), `E8 + FWHT-64` (`4.625 bpw`, `272.6 MB` active VRAM incl. LM-head, `0 B LUT`) achieves `PPL = 24.14` — beating real mainline `llama.cpp Q4_0 --pure` (`24.79`, `335.8 MB`, `-2.6%`) and `llama.cpp IQ3_XXS` (`25.42`, `324.6 MB`, `-5.0%`), backed by 35 Lean 4 declarations (`34 theorems + 1 lemma`, `0 sorry`) compiled in CI.**
+**End-to-end LUT-free Dense $`E_8`$ + `FWHT-64` lattice LLM inference & zero-dependency OpenAI-compatible HTTP server (`dipolar-llm serve` for OpenCode · Continue · Cline · Open WebUI; `3.625 / 4.625 bpw` production, `0 B LUT`, `0 NaN`, FP16 GPU KV-cache up to `16K` ctx, FP16 host embeddings, Top-256 GPU temperature/top-p sampling, and Qwen `<tool_call>` parsing). Runs via a 1-Submit/Token GPU-resident engine across NVIDIA RTX (`214–393 tok/s`), native Apple Silicon Metal on a fanless MacBook Air M1 (`59.05 tok/s` decode / `70.9 tok/s` prefill, `0 NaN`, zero Vulkan/MoltenVK), integrated 2-CU AMD Radeon iGPU (`23.99–83.9 tok/s`), and a native `≈1.5 MB` Android ARM64 APK (`7.74 tok/s` on Snapdragon 680 / Adreno 610, `0 NaN`). On `Qwen2.5-0.5B-Instruct` (`2,257` tokens / `2,252` evaluated predictions, zero calibration data), `E8 + FWHT-64` (`4.625 bpw`, `0 B LUT`) achieves `PPL = 24.14` — beating real mainline `llama.cpp Q4_0 --pure` (`24.79`, `-2.6%`) and `llama.cpp IQ3_XXS` (`25.42`, `-5.0%`), backed by 39 Lean 4 declarations (`38 theorems + 1 lemma`, `0 sorry`) compiled in CI.**
 
 > **What Is New — and What Is Not:**
 > - **Classical foundations (not claimed as new math):** The $`O(8)`$ table-free decoder is Conway–Sloane (1982); Hadamard incoherence rotation (`FWHT-64`) follows Walsh–Hadamard / QuIP# principles; the branchless `RMSNorm`/`AdamW` stabilizer is smooth Tikhonov regularization.
@@ -86,8 +86,11 @@ Or open [`demo/can_my_device_run_this_llm.html`](demo/can_my_device_run_this_llm
 *(You can run `dipolar-llm <cmd>` after `pip install -e .`, or `python dipolar_llm.py <cmd>` without installing.)*
 
 ```bash
+# [Windows / Linux / macOS] OpenAI-Compatible Local Server (OpenCode · Continue · Cline · Open WebUI):
+dipolar-llm serve --bits 4 --ctx 4096 --port 8080                                          # Exposes http://127.0.0.1:8080/v1 (SSE + tool_calls + KV prefix reuse!)
+
 # [Windows / Linux — Vulkan 1.1+] Live 1-Submit/Token GPU-Resident Dense E8 + FWHT-64 chat on your GPU:
-dipolar-llm chat --gpu 0 --bits 4 --interactive                                            # Multi-turn chat (persistent GPU KV-cache, /reset to clear)
+dipolar-llm chat --gpu 0 --bits 4 --interactive --temp 0.3                                 # Multi-turn chat (persistent FP16 GPU KV-cache, /reset to clear)
 dipolar-llm chat --gpu 0 --bits 4 --prompt "Explain how Vulkan compute runs local LLMs."   # Single-shot on discrete GPU (RTX / RX)
 dipolar-llm chat --gpu 1 --bits 4 --prompt "Explain how Vulkan compute runs local LLMs."   # Single-shot on integrated AMD/Intel iGPU
 dipolar-llm chat --gpu 1 --bits 3                                                          # 3.625 bpw (230.0 MB VRAM incl. E8 LM-head)
@@ -136,7 +139,7 @@ Unlike CUDA-only quantizers (`QuIP#`, `QTIP`, `Marlin`, `AWQ`, `ExLlamaV2`), Dip
 | :--- | :--- | :---: | :---: | :---: | :--- |
 | **NVIDIA RTX 5060 Ti** | **1-Submit/Tok Dense $`E_8`$ `4.625 bpw` + `FWHT-64`** | **`272.61 MB`** *(incl. E8 LM-head)* | **`129.0 tok/s`** | **`214–325.43 tok/s`** *(214 on 47-tok bursts; 325.43 on 64-tok greedy; 6.7×–9.5× vs v1.0)* | Fluent English (`0 NaN`) |
 | **NVIDIA RTX 5060 Ti** | **1-Submit/Tok Dense $`E_8`$ `3.625 bpw` + `FWHT-64`** | **`229.96 MB`** *(incl. E8 LM-head)* | **`122.8 tok/s`** | **`169.68 tok/s`** | Fluent on short prompts; degraded on complex reasoning (`PPL 75`, `0 NaN`) |
-| **Apple MacBook Air M1** (8 GB, fanless) | **1-Submit/Tok Native Metal Dense $`E_8`$ `4.625 bpw` + `FWHT-64`** | **`272.61 MiB`** packed E8 GPU (`197.3` layers + `75.1` LM-head) + **`519.3 MiB`** FP32 `tok_embd` host RAM (`≈803 MiB` RSS) | **`70.9 tok/s`** | **`59.05 tok/s`** *(`256 tok` in `4.34s`, `10.7×` vs legacy Metal)* | **Fluent English, zero Vulkan/MoltenVK (`0 NaN`)** |
+| **Apple MacBook Air M1** (8 GB, fanless) | **1-Submit/Tok Native Metal Dense $`E_8`$ `4.625 bpw` + `FWHT-64`** | **`272.61 MiB`** packed E8 GPU (`197.3` layers + `75.1` LM-head) + **`259.6 MiB`** FP16 `tok_embd` host RAM (`≈555 MiB` RSS in `v1.3`) | **`70.9 tok/s`** | **`59.05 tok/s`** *(`256 tok` in `4.34s`, `10.7×` vs legacy Metal)* | **Fluent English, zero Vulkan/MoltenVK (`0 NaN`)** |
 | **AMD Radeon iGPU** (2-CU integrated) | **1-Submit/Tok Dense $`E_8`$ `4.625 bpw` + `FWHT-64`** | **`272.61 MB`** *(incl. E8 LM-head)* | **`29.5 tok/s`** | **`23.99 tok/s`** | **Identical greedy output** to RTX 5060 Ti (`0 NaN`) |
 | **AMD Radeon iGPU** (2-CU integrated) | **Legacy Dense $`E_8`$ `3.625 bpw` + `FWHT-64`** | **`154.63 MB`** *(legacy, excl. LM-head)* | `16.3 tok/s` | **`16.28 tok/s`** | Fluent on short prompts; degraded on complex reasoning (`PPL 75`, `0 NaN`) |
 | **Android Phone — Snapdragon 680 (`Adreno 610`, 2021 budget 4G)** | **Native `≈1.4 MB` Android APK (`android/`, Vulkan 1.1+, 1-Submit/Tok)** | **`74.3 MB`** (`SmolLM2-135M`) / **`272.6 MB`** (`Qwen2.5-0.5B`) | **`10.4 tok/s`** / `3.6 tok/s` | **`7.74 tok/s`** (`SmolLM2-135M`) / **`2.83 tok/s`** (`Qwen2.5-0.5B`) | **Verified live on physical Honor ALT-LX3 (`0 NaN`, clean EOS)** |

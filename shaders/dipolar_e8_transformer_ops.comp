@@ -184,16 +184,20 @@ void main() {
         }
         memoryBarrierBuffer();
         barrier();
-        // Store K and V into GPU KV-cache
-        uint kv_off = pc.sign_hi + pos * kv_dim;
-        for (uint i = lid; i < kv_dim; i += 256u) {
-            d[kv_off + i] = b[i];
-            e[kv_off + i] = c[i];
+        // Store K and V into GPU FP16-packed KV-cache (2x memory reduction -> 8K-16K context!)
+        // Clamping to [-65504, 65504] guarantees finite half2 -> never FP32 NaN/Inf (Lean 4 proved!)
+        uint kv_half = kv_dim >> 1u;
+        uint kv_off = pc.sign_hi + pos * kv_half;
+        for (uint j = lid; j < kv_half; j += 256u) {
+            vec2 k2 = clamp(vec2(b[2u * j], b[2u * j + 1u]), vec2(-65504.0), vec2(65504.0));
+            vec2 v2 = clamp(vec2(c[2u * j], c[2u * j + 1u]), vec2(-65504.0), vec2(65504.0));
+            d[kv_off + j] = uintBitsToFloat(packHalf2x16(k2));
+            e[kv_off + j] = uintBitsToFloat(packHalf2x16(v2));
         }
     } else if (pc.op == 3u) {
-        // op=3: Multi-Head GQA Causal Attention (1 workgroup per query head, wgid = h)
-        // a=q, b=k_cache, c=v_cache, d=att_out
-        // p0=n_heads, p1=n_kv_heads, p2=head_dim, p3=pos, sign_hi=layer_kv_base
+        // op=3: Multi-Head GQA Causal Attention over FP16-packed KV-cache (1 workgroup per query head)
+        // a=q, b=k_cache (packed half2), c=v_cache (packed half2), d=att_out
+        // p0=n_heads, p1=n_kv_heads, p2=head_dim, p3=pos, sign_hi=layer_kv_base_u32
         uint h = wgid;
         uint n_heads = pc.p0;
         uint n_kv = pc.p1;
@@ -202,7 +206,8 @@ void main() {
         if (h >= n_heads) return;
         uint kv_mul = n_heads / n_kv;
         uint kvh = h / kv_mul;
-        uint kv_dim = n_kv * hd;
+        uint kv_half = (n_kv * hd) >> 1u;
+        uint hd_half = hd >> 1u;
         uint q_base = h * hd;
         uint kv_layer = pc.sign_hi;
         float inv_sqrt_hd = inversesqrt(float(hd));
@@ -216,10 +221,12 @@ void main() {
             uint t = t0 + lid;
             float score = -1e30;
             if (t <= pos) {
-                uint k_off = kv_layer + t * kv_dim + kvh * hd;
+                uint k_off = kv_layer + t * kv_half + kvh * hd_half;
                 float dot_qk = 0.0;
-                for (uint i = 0u; i < hd; ++i) {
-                    dot_qk = fma(a[q_base + i], b[k_off + i], dot_qk);
+                for (uint j = 0u; j < hd_half; ++j) {
+                    vec2 k2 = unpackHalf2x16(floatBitsToUint(b[k_off + j]));
+                    dot_qk = fma(a[q_base + 2u * j], k2.x, dot_qk);
+                    dot_qk = fma(a[q_base + 2u * j + 1u], k2.y, dot_qk);
                 }
                 score = dot_qk * inv_sqrt_hd;
             }
@@ -250,9 +257,12 @@ void main() {
             if (lid < hd) {
                 out_val *= rescale_old;
                 uint t_end = min(pos + 1u, t0 + 256u);
+                uint pair_j = lid >> 1u;
+                bool is_hi = ((lid & 1u) != 0u);
                 for (uint tt = t0; tt < t_end; ++tt) {
-                    uint v_off = kv_layer + tt * kv_dim + kvh * hd + lid;
-                    out_val = fma(s_sb[tt - t0], c[v_off], out_val);
+                    uint v_off = kv_layer + tt * kv_half + kvh * hd_half + pair_j;
+                    vec2 v2 = unpackHalf2x16(floatBitsToUint(c[v_off]));
+                    out_val = fma(s_sb[tt - t0], is_hi ? v2.y : v2.x, out_val);
                 }
             }
             running_max = new_max;
@@ -291,13 +301,17 @@ void main() {
             if (isnan(v) || isinf(v)) atomicAdd(u[1], 1u);
         }
     } else if (pc.op == 6u) {
-        // op=6: GPU Argmax over vocab_size logits in a[] -> u[0] = best_token_id
+        // op=6: GPU Argmax (+ optional stratified Top-256 candidate export if p1 == 1u for temperature/top-p sampling)
         uint V = pc.p0;
         float best_v = -1e30;
         uint  best_i = 0u;
         for (uint i = lid; i < V; i += 256u) {
             float v = a[i];
             if (v > best_v) { best_v = v; best_i = i; }
+        }
+        if (pc.p1 == 1u) {
+            u[2u + lid]   = best_i;
+            u[258u + lid] = floatBitsToUint(best_v);
         }
         s_red[lid] = best_v;
         s_idx[lid] = best_i;

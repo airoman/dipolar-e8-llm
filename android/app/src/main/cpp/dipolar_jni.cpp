@@ -42,7 +42,7 @@ Java_com_dipolar_e8llm_MainActivity_nativeInitModel(
 
     auto eng = std::make_unique<dipolar::GpuResidentEngine>();
     auto t0 = std::chrono::high_resolution_clock::now();
-    bool ok = eng->init(0, gemv_spv, ops_spv, path, (uint32_t)bits, (uint32_t)fwht, 2048);
+    bool ok = eng->init(0, gemv_spv, ops_spv, path, (uint32_t)bits, (uint32_t)fwht, 4096);
     double load_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
     if (!ok) {
         return env->NewStringUTF("ERROR: Vulkan 1.1+ init or GGUF load failed (use a Q8_0 or F32 GGUF).");

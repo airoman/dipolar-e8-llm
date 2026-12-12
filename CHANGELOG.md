@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.3.0] — 2026-12-12
+### Added
+- **Zero-Dependency OpenAI-Compatible Local HTTP Server (`dipolar-llm serve`, `engine/dipolar_openai_server.py`):**
+  - Exposes `GET /health`, `GET /v1/models`, and `POST /v1/chat/completions` (streaming SSE + non-streaming JSON + CORS) on Windows, Linux, macOS Apple Metal, and Termux Android — connect **OpenCode, Continue, Cline, Roo Code, Aider, Open WebUI, or VS Code (BYOM)** directly to `http://127.0.0.1:8080/v1`.
+  - **Automatic GPU KV-Cache Prefix Reuse (`kv_reused: true`):** Multi-turn requests only prefill the new user turn delta (zero re-prefill of conversation history).
+  - **Qwen2.5 / Qwen3 Tool Calling (`<tool_call>...</tool_call>` → OpenAI `tool_calls` JSON):** Enables local coding agents to invoke tools directly.
+- **FP16-Packed GPU KV-Cache (`packHalf2x16` in Vulkan 1.1+ / native `half2` in Apple Metal) + FP16 Host Embeddings:**
+  - Cuts KV-cache VRAM in **half** (`--ctx 4096` default, up to `16384` tokens on 8–16 GB devices) and cuts host embedding RAM in **half** (`519.3 MiB` → `259.6 MiB` on `Qwen2.5-0.5B`, lowering MacBook Air M1 total RSS from `~803 MiB` → `~555 MiB`).
+- **GPU Top-256 Stratified Sampling (`--temp`, `--top-p`, `--repeat-penalty`):**
+  - Keeps 1 single `vkQueueSubmit` / `MTLCommandBuffer` per token (returns 2 KB candidate table only when sampling is enabled; 0 overhead on greedy `temp=0`).
+  - Verified live bit-identically across **NVIDIA RTX 5060 Ti (`393.43 tok/s` greedy / `358.25 tok/s` Top-256 KV-reuse, `0 NaN`)** and **2-CU AMD Radeon iGPU (`83.88 tok/s` / `80.78 tok/s` Top-256 KV-reuse, `0 NaN`)**.
+- **4 New Machine-Checked Lean 4 Theorems (`39` Declarations Total: `38` Theorems + `1` Lemma, `0 sorry`, compiled with `lake build DipolarLLMKernels`):**
+  - `fp16_kv_pack_roundtrip` (`BitVec 32` SAT/LRAT `bv_decide`): bit-exact 2×16-bit KV-cache pack/unpack across all `2^32` states.
+  - `packHalf2x16_finite_never_fp32_nan_or_inf` (`BitVec 32` SAT/LRAT `bv_decide`): IEEE-754 hardware-safety proof that finite clamped `half2` KV pairs can never form an FP32 NaN/Inf bit pattern in `float[]` buffers.
+  - `online_softmax_rescaling_invariant` (Real Analysis): exact FlashAttention / online streaming GQA softmax rescaling proof.
+  - `temperature_softmax_shift_invariant` (Real Analysis): exact shift invariance and strict positivity of temperature-scaled Top-256 sampling (`T > 0`).
+
 ## [1.2.0] — 2026-12-11
 ### Added
 - **100% GPU-Resident Single-CommandBuffer Vulkan 1.1+ Engine (`engine/dipolar_e8_gpu_resident.hpp`, `shaders/dipolar_e8_transformer_ops.comp`, `engine/dipolar_e8_resident_cli.cpp`):**

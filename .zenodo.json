@@ -1,7 +1,7 @@
 {
-  "title": "Dipolar E8 LLM: LUT-Free Dense E8 + FWHT-64 1-Submit/Token GPU-Resident LLM Engine (Vulkan 1.1+, Apple Metal, Android APK; 35 Lean 4 Declarations)",
+  "title": "Dipolar E8 LLM: LUT-Free Dense E8 + FWHT-64 1-Submit/Token GPU-Resident LLM Engine & OpenAI Server (Vulkan 1.1+, Apple Metal, Android APK; 39 Lean 4 Declarations)",
   "upload_type": "software",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "license": "Apache-2.0",
   "creators": [
     {

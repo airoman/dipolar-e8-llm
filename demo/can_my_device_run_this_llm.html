@@ -59,18 +59,18 @@
   </div>
 
   <p class="note">
-    <strong>Honest Note:</strong> Speeds are memory-bandwidth estimates (<code>tok/s &approx; 0.72 &times; BW / active_model_GB</code>). On Android, usable app RAM is capped by Android LMK (~35–60% of physical RAM) and sustained runs throttle 20–40% after 1–2 min. Verified live hardware: <strong>RTX 5060 Ti</strong> (<code>325.4 tok/s</code>), <strong>2-CU AMD Radeon iGPU</strong> (<code>24.0 tok/s</code>), <strong>Apple M1</strong> (<code>32.4 GB/s</code> phys GEMV, <code>0 NaN</code>), and <strong>Snapdragon 680 / Adreno 610</strong> (<code>7.74 tok/s</code> decode / <code>10.4 tok/s</code> prefill on <code>SmolLM2-135M</code> in <code>74.3 MB</code> VRAM; <code>2.83–3.6 tok/s</code> on <code>Qwen2.5-0.5B</code>, <code>0 NaN</code>). Repository: <a href="https://github.com/airoman/dipolar-e8-llm" style="color:#00e5ff;">github.com/airoman/dipolar-e8-llm</a>.
+    <strong>Honest Note (v1.3.0):</strong> Speeds are memory-bandwidth estimates (<code>tok/s &approx; 0.72 &times; BW / active_model_GB</code>). With <strong>v1.3.0 FP16 KV-Cache</strong> (2&times; smaller context VRAM, 4K–16K ctx) and <strong>FP16 host embeddings</strong> (2&times; smaller host RAM), usable capacity grows on 8–16 GB devices. On Android, usable app RAM is capped by Android LMK (~35–60% of physical RAM) and sustained runs throttle 20–40% after 1–2 min. Verified live hardware: <strong>RTX 5060 Ti</strong> (<code>214–393 tok/s</code>), <strong>Apple MacBook Air M1</strong> (<code>59.05 tok/s</code> decode / <code>70.9 tok/s</code> prefill, <code>0 NaN</code>), <strong>2-CU AMD Radeon iGPU</strong> (<code>24–84 tok/s</code>), and <strong>Snapdragon 680 / Adreno 610</strong> (<code>7.74 tok/s</code> on <code>SmolLM2-135M</code>, <code>2.83 tok/s</code> on <code>Qwen2.5-0.5B</code>, <code>0 NaN</code>). Repository: <a href="https://github.com/airoman/dipolar-e8-llm" style="color:#00e5ff;">github.com/airoman/dipolar-e8-llm</a>.
   </p>
 </div>
 <script>
 const PRESETS = [
-  { name:"MacBook Air / Mac Mini M1 (8 GB Unified, Measured GEMV)", ram:5.3, bw:48, backend:"metal" },
-  { name:"Mac Mini M4 Base (16 GB Unified)", ram:12.0, bw:110, backend:"metal" },
+  { name:"MacBook Air / Mac Mini M1 (8 GB Unified, Measured Live: 59.05 tok/s)", ram:5.6, bw:48, backend:"metal" },
+  { name:"Mac Mini M4 Base (16 GB Unified)", ram:12.4, bw:110, backend:"metal" },
   { name:"Mac Mini M4 Pro (48 GB Unified)", ram:38.0, bw:260, backend:"metal" },
   { name:"Android Budget — Snapdragon 680 / Adreno 610 (6–8 GB, Measured Live)", ram:2.5, bw:7, backend:"android" },
-  { name:"Android Mid-Range — Snapdragon 7+ Gen 2 / 7 Gen 3 (8–12 GB)", ram:5.0, bw:36, backend:"android" },
-  { name:"Android Flagship — Snapdragon 8 Gen 2 / 8s Gen 3 / Adreno 740 (12–16 GB)", ram:8.5, bw:58, backend:"android" },
-  { name:"Android Ultra — Snapdragon 8 Elite / Adreno 830 (16 GB LPDDR5X)", ram:10.5, bw:75, backend:"android" },
+  { name:"Android Mid-Range — Snapdragon 7+ Gen 2 / 7 Gen 3 / Dimensity 8300 (8–12 GB)", ram:5.2, bw:38, backend:"android" },
+  { name:"Android Mid-High — Snapdragon 8s Gen 3 / 8 Gen 2 / Dimensity 9300 (12 GB)", ram:7.8, bw:58, backend:"android" },
+  { name:"Android Flagship — Snapdragon 8 Gen 3 / 8 Elite / Dimensity 9400 (16 GB LPDDR5X)", ram:10.8, bw:77, backend:"android" },
   { name:"AMD Ryzen 780M / 890M Laptop / ROG Ally (16 GB)", ram:11.0, bw:90, backend:"vulkan_igpu" },
   { name:"AMD Ryzen Desktop 2-CU iGPU (16 GB, Measured Live)", ram:11.0, bw:18, backend:"vulkan_igpu" },
   { name:"AMD Ryzen AI Max Strix Halo (64 GB Unified)", ram:52.0, bw:256, backend:"vulkan_igpu" },
@@ -141,12 +141,15 @@ function render() {
   }).join("");
 
   if (p.backend === "metal") {
-    cmdTitle.textContent = "Native Apple Silicon Metal Live Chat & Benchmark (Zero Vulkan Required)";
+    cmdTitle.textContent = "Native Apple Silicon Metal — Interactive Chat & OpenAI Server (OpenCode / Continue / Cline)";
     cmdText.textContent =
 `git clone https://github.com/airoman/dipolar-e8-llm.git
 cd dipolar-e8-llm && pip install -e .
 ollama pull qwen2.5:0.5b-instruct-q8_0
-dipolar-llm chat --bits 4 --prompt "Explain how Apple Silicon unified memory runs local LLMs."`;
+# Multi-turn persistent FP16 KV-cache chat:
+dipolar-llm chat --bits 4 --interactive
+# Or launch OpenAI-compatible HTTP server for OpenCode / Continue / Open WebUI:
+dipolar-llm serve --bits 4 --ctx 4096 --port 8080`;
   } else if (p.backend === "android") {
     cmdTitle.textContent = "Android Vulkan 1.1+ (Native 1.42 MB APK or Zero-Root Termux)";
     cmdText.textContent =

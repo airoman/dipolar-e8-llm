@@ -138,6 +138,9 @@ def cmd_chat(args):
                 "--fwht", str(args.fwht),
                 "--max-tokens", str(args.max_tokens),
                 "--ctx", str(args.ctx),
+                "--temp", str(args.temp),
+                "--top-p", str(args.top_p),
+                "--repeat-penalty", str(args.repeat_penalty),
             ]
             if args.interactive:
                 cmd.append("--interactive")
@@ -156,12 +159,58 @@ def cmd_chat(args):
                 "--fwht", str(args.fwht),
                 "--max-tokens", str(args.max_tokens),
                 "--ctx", str(args.ctx),
+                "--temp", str(args.temp),
+                "--top-p", str(args.top_p),
+                "--repeat-penalty", str(args.repeat_penalty),
             ]
             if args.interactive:
                 cmd.append("--interactive")
             else:
                 cmd += ["--prompt", args.prompt]
         run_step(cmd)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def cmd_serve(args):
+    gguf = pathlib.Path(args.gguf) if args.gguf else find_ollama_gguf(prefer_small=True)
+    if gguf is None or not gguf.exists():
+        print("ERROR: No local Ollama Q8_0/F32 GGUF found. Run `ollama pull qwen2.5:0.5b-instruct-q8_0` or pass --gguf <path>.", file=sys.stderr)
+        sys.exit(1)
+    tmp_dir = pathlib.Path(tempfile.mkdtemp(prefix="dipolar_serve_"))
+    try:
+        if platform.system() == "Darwin":
+            exe = tmp_dir / "dipolar_e8_chat_metal"
+            build_metal_chat_engine(exe)
+            backend = "Apple Silicon Metal (1-Submit GPU-Resident)"
+            engine_cmd = [
+                str(exe),
+                "--gguf", str(gguf),
+                "--metal", str(ROOT / "shaders" / "dipolar_e8_dense_gemv.metal"),
+                "--bits", str(args.bits),
+                "--fwht", str(args.fwht),
+                "--ctx", str(args.ctx),
+                "--serve-stdio",
+            ]
+        else:
+            exe = tmp_dir / ("dipolar_e8_resident.exe" if os.name == "nt" else "dipolar_e8_resident")
+            build_resident_engine(exe)
+            backend = f"Vulkan 1.1+ GPU [{args.gpu}] (1-Submit GPU-Resident)"
+            engine_cmd = [
+                str(exe),
+                "--gguf", str(gguf),
+                "--gemv-spv", str(ROOT / "shaders" / "dipolar_e8_dense_gemv.spv"),
+                "--ops-spv", str(ROOT / "shaders" / "dipolar_e8_transformer_ops.spv"),
+                "--gpu", str(args.gpu),
+                "--bits", str(args.bits),
+                "--fwht", str(args.fwht),
+                "--ctx", str(args.ctx),
+                "--serve-stdio",
+            ]
+        sys.path.insert(0, str(ROOT / "engine"))
+        from dipolar_openai_server import run_openai_server
+        model_name = args.model_name or f"dipolar-e8-{args.bits}bit"
+        run_openai_server(engine_cmd, model_name=model_name, backend=backend, host=args.host, port=args.port)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -228,23 +277,37 @@ def cmd_verify(args):
 def main():
     ap = argparse.ArgumentParser(
         prog="dipolar_llm.py",
-        description="Dipolar E8 LLM v1.2.0 — LUT-Free Dense E8 + FWHT-64 (Vulkan 1.1+ & Metal) CLI",
+        description="Dipolar E8 LLM v1.3.0 — LUT-Free Dense E8 + FWHT-64 + OpenAI Server (Vulkan 1.1+ & Metal) CLI",
     )
     sub = ap.add_subparsers(dest="command", required=True)
 
     p_doc = sub.add_parser("doctor", help="Print environment, GPU/Vulkan/compiler diagnostics and shader SHA-256")
     p_doc.set_defaults(func=cmd_doctor)
 
-    p_chat = sub.add_parser("chat", help="Run live end-to-end Dense E8 + FWHT-64 chat on your Vulkan GPU (AMD iGPU / NVIDIA / Intel)")
+    p_chat = sub.add_parser("chat", help="Run live end-to-end Dense E8 + FWHT-64 chat on your GPU (Vulkan 1.1+ / Apple Metal)")
     p_chat.add_argument("--gguf", type=str, default=None, help="Path to local Q8_0/F32 GGUF model")
     p_chat.add_argument("--gpu", type=int, default=0, help="Vulkan GPU index (0=primary, 1=integrated iGPU)")
     p_chat.add_argument("--bits", type=int, choices=[2, 3, 4], default=4, help="Quantization bit-width (4=4.625, 3=3.625, 2=2.625 bpw)")
     p_chat.add_argument("--fwht", type=int, choices=[0, 64], default=64, help="FWHT incoherence block size (64=default, or 0=raw)")
     p_chat.add_argument("--max-tokens", type=int, default=128, help="Maximum generated tokens per turn")
-    p_chat.add_argument("--ctx", type=int, default=2048, help="GPU KV-cache context window length (default: 2048)")
-    p_chat.add_argument("-i", "--interactive", action="store_true", help="Multi-turn interactive chat with persistent GPU KV-cache (/reset to clear, /exit to quit)")
+    p_chat.add_argument("--ctx", type=int, default=4096, help="FP16 GPU KV-cache context window length (default: 4096)")
+    p_chat.add_argument("--temp", type=float, default=0.0, help="Sampling temperature (0.0=greedy, >0=Top-256 sampling)")
+    p_chat.add_argument("--top-p", type=float, default=0.95, help="Nucleus sampling top-p threshold (default: 0.95)")
+    p_chat.add_argument("--repeat-penalty", type=float, default=1.0, help="Repetition penalty over last 64 tokens (default: 1.0)")
+    p_chat.add_argument("-i", "--interactive", action="store_true", help="Multi-turn interactive chat with persistent FP16 GPU KV-cache (/reset to clear, /exit to quit)")
     p_chat.add_argument("--prompt", type=str, default="Explain in two short sentences how Vulkan compute lets integrated GPUs run local AI models.")
     p_chat.set_defaults(func=cmd_chat)
+
+    p_srv = sub.add_parser("serve", help="Start OpenAI-compatible HTTP server (/v1/chat/completions, SSE, tool_calls) for OpenCode / Continue / Cline / Open WebUI")
+    p_srv.add_argument("--gguf", type=str, default=None, help="Path to local Q8_0/F32 GGUF model")
+    p_srv.add_argument("--gpu", type=int, default=0, help="Vulkan GPU index (0=primary, 1=integrated iGPU)")
+    p_srv.add_argument("--bits", type=int, choices=[2, 3, 4], default=4, help="Quantization bit-width (4=4.625, 3=3.625, 2=2.625 bpw)")
+    p_srv.add_argument("--fwht", type=int, choices=[0, 64], default=64, help="FWHT incoherence block size (64=default, or 0=raw)")
+    p_srv.add_argument("--ctx", type=int, default=4096, help="FP16 GPU KV-cache context window length (default: 4096, up to 16384)")
+    p_srv.add_argument("--host", type=str, default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
+    p_srv.add_argument("--port", type=int, default=8080, help="HTTP port (default: 8080)")
+    p_srv.add_argument("--model-name", type=str, default=None, help="Model ID advertised by /v1/models")
+    p_srv.set_defaults(func=cmd_serve)
 
     p_ppl = sub.add_parser("ppl", help="Compute exact full-model Perplexity on 2,257 tokens (2,252 evaluated predictions)")
     p_ppl.add_argument("--gguf", type=str, default=None, help="Path to local Q8_0/F32 GGUF model")

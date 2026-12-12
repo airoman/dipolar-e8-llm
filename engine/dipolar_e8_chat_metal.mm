@@ -28,6 +28,26 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <sstream>
+
+static std::string mtl_to_hex(const std::string& s) {
+    static const char* hd = "0123456789abcdef";
+    std::string o; o.reserve(s.size() * 2);
+    for (unsigned char c : s) { o.push_back(hd[c >> 4]); o.push_back(hd[c & 15]); }
+    return o;
+}
+
+static std::string mtl_from_hex(const std::string& h) {
+    std::string o; o.reserve(h.size() / 2);
+    auto hv = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return 0;
+    };
+    for (size_t i = 0; i + 1 < h.size(); i += 2) o.push_back((char)((hv(h[i]) << 4) | hv(h[i + 1])));
+    return o;
+}
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -482,19 +502,24 @@ int main(int argc, char** argv) {
     @autoreleasepool {
         std::string gguf_path, metal_path = "shaders/dipolar_e8_dense_gemv.metal";
         std::string prompt = "Explain in two clear sentences how Apple Silicon unified memory runs local LLMs.";
-        int bits = 4, fwht_block = 64, max_tokens = 128, ctx_len = 2048;
-        bool run_selftest = false, run_selftest_ops = false, interactive = false;
+        int bits = 4, fwht_block = 64, max_tokens = 128, ctx_len = 4096;
+        float temp = 0.0f, top_p = 0.95f, repeat_penalty = 1.0f;
+        bool run_selftest = false, run_selftest_ops = false, interactive = false, serve_stdio = false;
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
             if (a == "--selftest") run_selftest = true;
             else if (a == "--selftest-ops") run_selftest_ops = true;
             else if (a == "--interactive" || a == "-i") interactive = true;
+            else if (a == "--serve-stdio") serve_stdio = true;
             else if (a == "--gguf" && i + 1 < argc) gguf_path = argv[++i];
             else if (a == "--metal" && i + 1 < argc) metal_path = argv[++i];
             else if (a == "--bits" && i + 1 < argc) bits = atoi(argv[++i]);
             else if (a == "--fwht" && i + 1 < argc) fwht_block = atoi(argv[++i]);
             else if (a == "--max-tokens" && i + 1 < argc) max_tokens = atoi(argv[++i]);
             else if (a == "--ctx" && i + 1 < argc) ctx_len = atoi(argv[++i]);
+            else if (a == "--temp" && i + 1 < argc) temp = (float)atof(argv[++i]);
+            else if (a == "--top-p" && i + 1 < argc) top_p = (float)atof(argv[++i]);
+            else if (a == "--repeat-penalty" && i + 1 < argc) repeat_penalty = (float)atof(argv[++i]);
             else if (a == "--prompt" && i + 1 < argc) prompt = argv[++i];
         }
         if (run_selftest_ops) {
@@ -610,7 +635,7 @@ int main(int argc, char** argv) {
             nf += (int)((const uint32_t*)bu32.contents)[1];
             printf("[Metal Selftest-Ops] %s | RMSNorm+FWHT=%.2e | RoPE+GQA=%.2e | SiLU+FWHT=%.2e | Argmax=%u (exp %u) | NaN=%d\n",
                    mtl.gpu_name.c_str(), err_norm, err_att, err_silu, got_idx, target_idx, nf);
-            if (nf != 0 || err_norm > 1e-4f || err_att > 1e-4f || err_silu > 1e-4f || got_idx != target_idx) {
+            if (nf != 0 || err_norm > 1e-4f || err_att > 5e-3f || err_silu > 1e-4f || got_idx != target_idx) {
                 fprintf(stderr, "[Metal Selftest-Ops] FAIL!\n"); return 1;
             }
             printf("[Metal Selftest-Ops] PASS: All Metal GPU-Resident Transformer ops match CPU FP32 reference!\n");
@@ -659,8 +684,9 @@ int main(int argc, char** argv) {
         bool is_neox = (m.arch == "qwen2" || m.arch == "qwen3");
 
         MetalEngine mtl; mtl.init(metal_path);
-        printf("[Metal 1-Submit] Apple Silicon GPU: %s | Dense E8 %u-bit (%.3f bpw, FWHT-%u, 0 B LUT)\n",
-               mtl.gpu_name.c_str(), ubits, bpw, fw);
+        if (!serve_stdio)
+            printf("[Metal 1-Submit] Apple Silicon GPU: %s | Dense E8 %u-bit (%.3f bpw, FWHT-%u, 0 B LUT)\n",
+                   mtl.gpu_name.c_str(), ubits, bpw, fw);
 
         ByteBPE bpe;
         auto tok_embd = m.load_tensor_fp32("token_embd.weight");
@@ -698,14 +724,20 @@ int main(int argc, char** argv) {
         std::vector<float> lm_w = m.tensors.count("output.weight") ? m.load_tensor_fp32("output.weight") : tok_embd;
         MetalE8Matrix lm_head = mtl.upload(pack_dense_e8(lm_w.data(), (uint32_t)m.vocab_size, (uint32_t)D, ubits, fw, sm));
         lm_w.clear(); lm_w.shrink_to_fit();
+        // v1.3.0: Compress host token embedding lookup table to FP16 (cuts host RSS in half!)
+        std::vector<uint16_t> tok_embd_fp16(tok_embd.size());
+        for (size_t i = 0; i < tok_embd.size(); ++i) tok_embd_fp16[i] = fp32_to_fp16(tok_embd[i]);
+        tok_embd.clear(); tok_embd.shrink_to_fit();
 
         double pack_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t_pack0).count();
-        printf("[Unified RAM] All %d layers + GPU E8 LM-head packed in %.2fs | Packed E8 GPU: %.2f MiB (0 B LUT) | Ctx: %d\n",
-               m.n_layers, pack_s, (double)mtl.total_vram_bytes / (1024.0 * 1024.0), ctx_len);
-
         int max_seq = std::max(ctx_len, max_tokens + 256);
+        int kv_half = kv_dim >> 1;
+        if (!serve_stdio)
+            printf("[Unified RAM] All %d layers + GPU E8 LM-head packed in %.2fs | Packed E8 GPU: %.2f MiB | FP16 Host Embd: %.1f MiB | FP16 KV Ctx: %d (0 B LUT)\n",
+                   m.n_layers, pack_s, (double)mtl.total_vram_bytes / (1024.0 * 1024.0),
+                   (double)tok_embd_fp16.size() * 2.0 / (1024.0 * 1024.0), max_seq);
 
-        // 100% GPU-Resident scratch + KV-cache buffers in Apple Silicon Unified Memory
+        // 100% GPU-Resident scratch + FP16 KV-cache buffers in Apple Silicon Unified Memory
         id<MTLBuffer> d_x       = mtl.alloc_bytes((size_t)D * 4);
         id<MTLBuffer> d_xb      = mtl.alloc_bytes((size_t)D * 4);
         id<MTLBuffer> d_q       = mtl.alloc_bytes((size_t)D * 4);
@@ -715,15 +747,50 @@ int main(int argc, char** argv) {
         id<MTLBuffer> d_hb      = mtl.alloc_bytes((size_t)H * 4);
         id<MTLBuffer> d_hb2     = mtl.alloc_bytes((size_t)H * 4);
         id<MTLBuffer> d_logits  = mtl.alloc_bytes((size_t)m.vocab_size * 4);
-        id<MTLBuffer> d_kcache  = mtl.alloc_bytes((size_t)m.n_layers * max_seq * kv_dim * 4);
-        id<MTLBuffer> d_vcache  = mtl.alloc_bytes((size_t)m.n_layers * max_seq * kv_dim * 4);
+        id<MTLBuffer> d_kcache  = mtl.alloc_bytes((size_t)m.n_layers * max_seq * kv_dim * 2); // FP16 KV-cache (2x smaller!)
+        id<MTLBuffer> d_vcache  = mtl.alloc_bytes((size_t)m.n_layers * max_seq * kv_dim * 2);
         id<MTLBuffer> d_dummy   = mtl.alloc_bytes(64);
-        id<MTLBuffer> d_out_u32 = mtl.alloc_bytes(16);
+        id<MTLBuffer> d_out_u32 = mtl.alloc_bytes(520 * 4);
         int nf = 0;
+        uint64_t rng_state = 0xD1A01A5E81234567ULL;
+        std::vector<int> recent_tokens;
 
-        auto forward_1submit = [&](int tok_id, int pos, bool need_argmax) -> int {
+        auto sample_top256 = [&](float r_temp, float r_topp, float r_rep) -> int {
+            const uint32_t* res = (const uint32_t*)d_out_u32.contents;
+            if (r_temp <= 1e-5f && r_rep <= 1.0001f) return (int)res[0];
+            struct Cand { int id; float val; };
+            Cand cs[256];
+            for (int i = 0; i < 256; ++i) {
+                int tid = (int)res[2 + i];
+                float v = 0.0f; memcpy(&v, &res[258 + i], 4);
+                if (r_rep > 1.0001f) {
+                    for (int r : recent_tokens) {
+                        if (r == tid) { v = (v > 0.0f) ? (v / r_rep) : (v * r_rep); break; }
+                    }
+                }
+                cs[i] = {tid, v};
+            }
+            std::sort(cs, cs + 256, [](const Cand& a, const Cand& b) { return a.val > b.val; });
+            if (r_temp <= 1e-5f) return cs[0].id;
+            float mx = cs[0].val, inv_t = 1.0f / r_temp, sum = 0.0f;
+            float probs[256];
+            for (int i = 0; i < 256; ++i) { probs[i] = expf((cs[i].val - mx) * inv_t); sum += probs[i]; }
+            float inv_s = 1.0f / std::max(sum, 1e-12f);
+            for (int i = 0; i < 256; ++i) probs[i] *= inv_s;
+            float cum = 0.0f; int cut = 256;
+            for (int i = 0; i < 256; ++i) { cum += probs[i]; if (cum >= r_topp) { cut = i + 1; break; } }
+            rng_state ^= rng_state << 13; rng_state ^= rng_state >> 7; rng_state ^= rng_state << 17;
+            float r = (float)(rng_state & 0xFFFFFFu) / (float)0x1000000u * cum;
+            float acc = 0.0f;
+            for (int i = 0; i < cut; ++i) { acc += probs[i]; if (r <= acc) return cs[i].id; }
+            return cs[0].id;
+        };
+
+        auto forward_1submit = [&](int tok_id, int pos, bool need_argmax, bool export_top256 = false) -> int {
             @autoreleasepool {
-                memcpy(d_x.contents, tok_embd.data() + (size_t)tok_id * D, (size_t)D * 4);
+                float* xd = (float*)d_x.contents;
+                const uint16_t* emb = tok_embd_fp16.data() + (size_t)tok_id * D;
+                for (int i = 0; i < D; ++i) xd[i] = fp16_to_fp32(emb[i]);
                 uint32_t* out_u32 = (uint32_t*)d_out_u32.contents;
                 out_u32[0] = 0u; out_u32[1] = 0u;
 
@@ -732,7 +799,7 @@ int main(int argc, char** argv) {
 
                 for (int l = 0; l < m.n_layers; ++l) {
                     const auto& L = lw[l];
-                    uint32_t kv_layer = (uint32_t)((size_t)l * (size_t)max_seq * (size_t)kv_dim);
+                    uint32_t kv_layer = (uint32_t)((size_t)l * (size_t)max_seq * (size_t)kv_half);
                     // 1. Dipolar RMSNorm + FWHT-64: d_x -> d_xb
                     mtl.encode_ops(enc, d_x, L.attn_norm, d_xb, d_dummy, d_dummy, d_dummy, d_out_u32,
                                    MetalOpsPush{0u, (uint32_t)D, fw, 0u, 0u, m.rms_eps, slo, shi}, 1u);
@@ -740,12 +807,12 @@ int main(int argc, char** argv) {
                     mtl.encode_gemv(enc, L.wq, d_xb, d_q);
                     mtl.encode_gemv(enc, L.wk, d_xb, d_k);
                     mtl.encode_gemv(enc, L.wv, d_xb, d_v);
-                    // 3. Bias + RoPE (NeoX/Llama) + KV-cache write
+                    // 3. Bias + RoPE (NeoX/Llama) + FP16 KV-cache write
                     uint32_t rope_flags = (L.has_bias ? 1u : 0u) | (is_neox ? 2u : 0u);
                     mtl.encode_ops(enc, d_q, d_k, d_v, d_kcache, d_vcache, L.has_bias ? L.qkv_bias : d_dummy, d_out_u32,
                                    MetalOpsPush{2u, (uint32_t)m.n_heads, (uint32_t)m.n_kv_heads, (uint32_t)hd, (uint32_t)pos,
                                                 m.rope_theta, rope_flags, kv_layer}, 1u);
-                    // 4. Online Streaming GQA Attention (1 threadgroup per query head)
+                    // 4. Online Streaming GQA Attention over FP16 KV-cache (1 threadgroup per query head)
                     mtl.encode_ops(enc, d_q, d_kcache, d_vcache, d_att, d_dummy, d_dummy, d_out_u32,
                                    MetalOpsPush{3u, (uint32_t)m.n_heads, (uint32_t)m.n_kv_heads, (uint32_t)hd, (uint32_t)pos,
                                                 0.0f, 0u, kv_layer}, (uint32_t)m.n_heads);
@@ -780,7 +847,7 @@ int main(int argc, char** argv) {
                                    MetalOpsPush{0u, (uint32_t)D, fw, 0u, 0u, m.rms_eps, slo, shi}, 1u);
                     mtl.encode_gemv(enc, lm_head, d_xb, d_logits);
                     mtl.encode_ops(enc, d_logits, d_dummy, d_dummy, d_dummy, d_dummy, d_dummy, d_out_u32,
-                                   MetalOpsPush{6u, (uint32_t)m.vocab_size, 0u, 0u, 0u, 0.0f, 0u, 0u}, 1u);
+                                   MetalOpsPush{6u, (uint32_t)m.vocab_size, export_top256 ? 1u : 0u, 0u, 0u, 0.0f, 0u, 0u}, 1u);
                 }
 
                 [enc endEncoding];
@@ -792,6 +859,54 @@ int main(int argc, char** argv) {
         };
 
         int cur_pos = 0;
+
+        if (serve_stdio) {
+            printf("READY %d %.2f %s\n", max_seq, (double)mtl.total_vram_bytes / (1024.0 * 1024.0), mtl.gpu_name.c_str());
+            fflush(stdout);
+            std::string line;
+            while (std::getline(std::cin, line)) {
+                if (line == "QUIT") break;
+                if (line.rfind("REQ ", 0) != 0) continue;
+                std::istringstream iss(line.substr(4));
+                int rst = 1, mtok = 256;
+                float r_temp = 0.0f, r_topp = 0.95f, r_rep = 1.0f;
+                std::string hex_prompt;
+                iss >> rst >> mtok >> r_temp >> r_topp >> r_rep >> hex_prompt;
+                if (rst) { cur_pos = 0; recent_tokens.clear(); }
+                auto turn_ids = bpe.encode(mtl_from_hex(hex_prompt), m);
+                if (cur_pos > 0 && cur_pos + (int)turn_ids.size() + 32 >= max_seq) { cur_pos = 0; recent_tokens.clear(); }
+                bool use_samp = (r_temp > 1e-5f || r_rep > 1.0001f);
+                nf = 0;
+                auto t_p0 = std::chrono::high_resolution_clock::now();
+                int next_id = 0;
+                for (size_t i = 0; i < turn_ids.size(); ++i) {
+                    if (cur_pos >= max_seq - 1) break;
+                    bool is_last = (i + 1 == turn_ids.size());
+                    next_id = forward_1submit(turn_ids[i], cur_pos++, is_last, is_last && use_samp);
+                }
+                if (use_samp && !turn_ids.empty()) next_id = sample_top256(r_temp, r_topp, r_rep);
+                double prefill_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t_p0).count();
+                int gen_count = 0;
+                auto t_g0 = std::chrono::high_resolution_clock::now();
+                for (int step = 0; step < mtok; ++step) {
+                    if (next_id == m.eos_token_id || cur_pos >= max_seq - 1) break;
+                    std::string piece = bpe.decode_token(next_id, m);
+                    if (!piece.empty()) { printf("TOK %s\n", mtl_to_hex(piece).c_str()); fflush(stdout); }
+                    recent_tokens.push_back(next_id);
+                    if (recent_tokens.size() > 64) recent_tokens.erase(recent_tokens.begin());
+                    gen_count++;
+                    next_id = forward_1submit(next_id, cur_pos++, true, use_samp);
+                    if (use_samp) next_id = sample_top256(r_temp, r_topp, r_rep);
+                }
+                double gen_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t_g0).count();
+                printf("END %zu %d %.2f %.2f %d %d %d\n", turn_ids.size(), gen_count,
+                       turn_ids.size() / std::max(prefill_s, 1e-6), gen_count / std::max(gen_s, 1e-6),
+                       cur_pos, max_seq, nf);
+                fflush(stdout);
+            }
+            return 0;
+        }
+
         auto run_turn = [&](const std::string& user_msg) {
             std::string turn_str = (cur_pos == 0)
                 ? ("<|im_start|>system\nYou are a concise AI assistant.<|im_end|>\n"
@@ -799,20 +914,22 @@ int main(int argc, char** argv) {
                 : ("<|im_end|>\n<|im_start|>user\n" + user_msg + "<|im_end|>\n<|im_start|>assistant\n");
             auto turn_ids = bpe.encode(turn_str, m);
             if (cur_pos > 0 && cur_pos + (int)turn_ids.size() + 32 >= max_seq) {
-                cur_pos = 0;
+                cur_pos = 0; recent_tokens.clear();
                 turn_str = "<|im_start|>system\nYou are a concise AI assistant.<|im_end|>\n"
                            "<|im_start|>user\n" + user_msg + "<|im_end|>\n<|im_start|>assistant\n";
                 turn_ids = bpe.encode(turn_str, m);
                 printf("[Context auto-reset: reached %d tokens]\n", max_seq);
             }
+            bool use_samp = (temp > 1e-5f || repeat_penalty > 1.0001f);
             printf("[Response] "); fflush(stdout);
             auto t_p0 = std::chrono::high_resolution_clock::now();
             int next_id = 0;
             for (size_t i = 0; i < turn_ids.size(); ++i) {
                 if (cur_pos >= max_seq - 1) break;
                 bool is_last = (i + 1 == turn_ids.size());
-                next_id = forward_1submit(turn_ids[i], cur_pos++, is_last);
+                next_id = forward_1submit(turn_ids[i], cur_pos++, is_last, is_last && use_samp);
             }
+            if (use_samp && !turn_ids.empty()) next_id = sample_top256(temp, top_p, repeat_penalty);
             double prefill_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t_p0).count();
 
             int gen_count = 0;
@@ -820,8 +937,11 @@ int main(int argc, char** argv) {
             for (int step = 0; step < max_tokens; ++step) {
                 if (next_id == m.eos_token_id || cur_pos >= max_seq - 1) break;
                 printf("%s", bpe.decode_token(next_id, m).c_str()); fflush(stdout);
+                recent_tokens.push_back(next_id);
+                if (recent_tokens.size() > 64) recent_tokens.erase(recent_tokens.begin());
                 gen_count++;
-                next_id = forward_1submit(next_id, cur_pos++, true);
+                next_id = forward_1submit(next_id, cur_pos++, true, use_samp);
+                if (use_samp) next_id = sample_top256(temp, top_p, repeat_penalty);
             }
             double gen_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t_g0).count();
             printf("\n[Stats] GPU: %s (Metal 1-Submit GPU-Resident) | Dense E8 %.3f bpw (FWHT-%u) | Prefill: %zu tok (%.1f tok/s) | Decode: %d tok in %.2fs (%.2f tok/s) | Ctx: %d/%d | Non-Finite: %d\n",

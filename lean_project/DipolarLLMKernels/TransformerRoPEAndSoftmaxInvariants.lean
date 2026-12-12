@@ -195,4 +195,51 @@ theorem fwht8_rht_involution
   · calc _ = 8 * s7 ^ 2 * x7 := by ring
          _ = 8 * x7 := by rw [hs7]; ring
 
+/-- Theorem 37 (v1.3.0, Real Analysis): Exact online streaming softmax rescaling invariance
+    certifying our tiled GQA causal attention kernel (`op=3` in Vulkan & Metal, 256-token tiles).
+    Rescaling a running exponential weight `exp(s - m_old)` and accumulated value `v * exp(s - m_old)`
+    by `exp(m_old - m_new)` yields the exact weight `exp(s - m_new)` under the updated running max. -/
+theorem online_softmax_rescaling_invariant (s m_old m_new v : ℝ) :
+    Real.exp (s - m_old) * Real.exp (m_old - m_new) = Real.exp (s - m_new) ∧
+    (v * Real.exp (s - m_old)) * Real.exp (m_old - m_new) = v * Real.exp (s - m_new) := by
+  have h : Real.exp (s - m_old) * Real.exp (m_old - m_new) = Real.exp (s - m_new) := by
+    rw [← Real.exp_add]
+    congr 1
+    ring
+  refine ⟨h, ?_⟩
+  rw [mul_assoc, h]
+
+/-- Theorem 38 (v1.3.0, Real Analysis): Temperature-scaled softmax (`T > 0`) used in Top-256
+    nucleus sampling is strictly shift-invariant (subtracting `max_logit` `c` never alters
+    sampling probabilities) and strictly positive/finite for all finite logits `(a, b)`. -/
+theorem temperature_softmax_shift_invariant (a b c T : ℝ) (hT : 0 < T) :
+    let p_shifted :=
+      Real.exp ((a - c) / T) / (Real.exp ((a - c) / T) + Real.exp ((b - c) / T))
+    let p_raw :=
+      Real.exp (a / T) / (Real.exp (a / T) + Real.exp (b / T))
+    p_shifted = p_raw ∧ 0 < p_shifted := by
+  dsimp only
+  have hTne : T ≠ 0 := ne_of_gt hT
+  have ha : Real.exp ((a - c) / T) = Real.exp (a / T) * Real.exp (-(c / T)) := by
+    rw [← Real.exp_add]
+    congr 1
+    field_simp [hTne]
+    ring
+  have hb : Real.exp ((b - c) / T) = Real.exp (b / T) * Real.exp (-(c / T)) := by
+    rw [← Real.exp_add]
+    congr 1
+    field_simp [hTne]
+    ring
+  have hpos_e : 0 < Real.exp (-(c / T)) := Real.exp_pos _
+  have hpos_den : 0 < Real.exp (a / T) + Real.exp (b / T) :=
+    add_pos (Real.exp_pos _) (Real.exp_pos _)
+  have heq :
+      Real.exp ((a - c) / T) / (Real.exp ((a - c) / T) + Real.exp ((b - c) / T)) =
+      Real.exp (a / T) / (Real.exp (a / T) + Real.exp (b / T)) := by
+    rw [ha, hb, ← add_mul]
+    exact mul_div_mul_right _ _ (ne_of_gt hpos_e)
+  refine ⟨heq, ?_⟩
+  rw [heq]
+  exact div_pos (Real.exp_pos _) hpos_den
+
 end DipolarLLMKernels

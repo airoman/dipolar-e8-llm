@@ -359,8 +359,9 @@ struct GpuResidentEngine {
     std::string gpu_name;
     GGUFModel model;
     ByteBPE bpe;
-    std::vector<float> tok_embd_host;
-    uint32_t bits = 4, fwht_block = 64, max_seq = 1024;
+    std::vector<uint16_t> tok_embd_fp16; // v1.3.0: FP16 host embeddings (2x lower host RSS!)
+    uint32_t bits = 4, fwht_block = 64, max_seq = 4096;
+    uint64_t rng_state = 0xD1A01A5E81234567ULL;
     size_t total_vram_bytes = 0;
     std::vector<VkBuf> owned_bufs;
 
@@ -573,18 +574,27 @@ struct GpuResidentEngine {
         d_hb      = create_buf((size_t)H * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         d_hb2     = create_buf((size_t)H * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         d_logits  = create_buf((size_t)model.vocab_size * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        size_t kv_bytes = (size_t)model.n_layers * max_seq * kv_dim * 4;
+        size_t kv_bytes = (size_t)model.n_layers * max_seq * kv_dim * 2; // v1.3.0: FP16 KV-cache (2x smaller!)
         d_kcache  = create_buf(kv_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         d_vcache  = create_buf(kv_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        d_out_u32 = create_buf(16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
-        memset(d_out_u32.mapped, 0, 16);
+        d_out_u32 = create_buf(520 * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
+        memset(d_out_u32.mapped, 0, 520 * 4);
 
         bool use_fw = (fwht_block == 64u);
-        tok_embd_host = model.load_tensor_fp32("token_embd.weight");
-        d_out_norm = make_device_floats(model.load_tensor_fp32("output_norm.weight"));
-        // Pack tied LM-head (or output.weight) as Dense E8 + FWHT-64 on GPU!
-        auto lm_w = model.tensors.count("output.weight") ? model.load_tensor_fp32("output.weight") : tok_embd_host;
-        ds_lm_head = alloc_gemv_ds(pack_dense_e8(lm_w.data(), (uint32_t)model.vocab_size, (uint32_t)D, bits, use_fw), d_xb.buf, d_logits.buf);
+        {
+            auto tok_fp32 = model.load_tensor_fp32("token_embd.weight");
+            d_out_norm = make_device_floats(model.load_tensor_fp32("output_norm.weight"));
+            // Pack tied LM-head (or output.weight) as Dense E8 + FWHT-64 on GPU!
+            if (model.tensors.count("output.weight")) {
+                auto lm_w = model.load_tensor_fp32("output.weight");
+                ds_lm_head = alloc_gemv_ds(pack_dense_e8(lm_w.data(), (uint32_t)model.vocab_size, (uint32_t)D, bits, use_fw), d_xb.buf, d_logits.buf);
+            } else {
+                ds_lm_head = alloc_gemv_ds(pack_dense_e8(tok_fp32.data(), (uint32_t)model.vocab_size, (uint32_t)D, bits, use_fw), d_xb.buf, d_logits.buf);
+            }
+            // Compress host embedding lookup table to FP16 (cuts host RSS in half!)
+            tok_embd_fp16.resize(tok_fp32.size());
+            for (size_t i = 0; i < tok_fp32.size(); ++i) tok_embd_fp16[i] = fp32_to_fp16(tok_fp32[i]);
+        }
         ds_out_norm = alloc_ops_ds(d_x.buf, d_out_norm.buf, d_xb.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf);
         ds_argmax   = alloc_ops_ds(d_logits.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf);
 
@@ -635,14 +645,17 @@ struct GpuResidentEngine {
                              0, 1, &mb, 0, nullptr, 0, nullptr);
     }
 
-    // Executes ALL 24 Transformer layers + Attention + SwiGLU + LM-Head + Argmax in ONE vkQueueSubmit!
-    int forward_single_submit(int token_id, uint32_t pos, bool need_argmax, uint32_t& nan_out) {
+    // Executes ALL 24 Transformer layers + Attention + SwiGLU + LM-Head + Argmax/Top-256 in ONE vkQueueSubmit!
+    int forward_single_submit(int token_id, uint32_t pos, bool need_argmax, uint32_t& nan_out, bool export_top256 = false) {
         uint32_t D = (uint32_t)model.dim, H = (uint32_t)model.hidden_dim;
         uint32_t hd = D / (uint32_t)model.n_heads, kv_dim = (uint32_t)model.n_kv_heads * hd;
+        uint32_t kv_half = kv_dim >> 1u;
         uint32_t slo = (uint32_t)(FWHT64_SIGN_MASK & 0xFFFFFFFFu);
         uint32_t shi = (uint32_t)(FWHT64_SIGN_MASK >> 32u);
 
-        memcpy(d_x_host.mapped, tok_embd_host.data() + (size_t)token_id * D, (size_t)D * 4);
+        float* xh = (float*)d_x_host.mapped;
+        const uint16_t* emb = tok_embd_fp16.data() + (size_t)token_id * D;
+        for (uint32_t i = 0; i < D; ++i) xh[i] = fp16_to_fp32(emb[i]);
 
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -670,7 +683,7 @@ struct GpuResidentEngine {
 
         for (int l = 0; l < model.n_layers; ++l) {
             const auto& L = layers[l];
-            uint32_t layer_kv_base = (uint32_t)l * max_seq * kv_dim;
+            uint32_t layer_kv_base = (uint32_t)l * max_seq * kv_half;
 
             // 1. Dipolar RMSNorm + FWHT-64 -> d_xb
             run_ops(L.ds_norm1, {0u, D, fwht_block, 0u, 0u, model.rms_eps, slo, shi}, 1u);
@@ -717,7 +730,7 @@ struct GpuResidentEngine {
             barrier_compute();
             run_gemv(ds_lm_head, (uint32_t)model.vocab_size, D, bits);
             barrier_compute();
-            run_ops(ds_argmax, {6u, (uint32_t)model.vocab_size, 0u, 0u, 0u, 0.0f, 0u, 0u}, 1u);
+            run_ops(ds_argmax, {6u, (uint32_t)model.vocab_size, export_top256 ? 1u : 0u, 0u, 0u, 0.0f, 0u, 0u}, 1u);
         }
 
         vkEndCommandBuffer(cmd);
@@ -732,26 +745,51 @@ struct GpuResidentEngine {
     }
 
     uint32_t cur_pos = 0;
+    std::vector<int> recent_tokens;
 
-    void reset_context() { cur_pos = 0; }
+    void reset_context() { cur_pos = 0; recent_tokens.clear(); }
 
-    void generate(const std::string& prompt, int max_tokens, const std::function<void(const std::string&)>& on_token,
-                  double& prefill_tps, double& decode_tps, int& gen_tokens, uint32_t& nan_cnt,
-                  bool keep_context = true) {
-        memset(d_out_u32.mapped, 0, 16);
-        if (!keep_context) cur_pos = 0;
-        std::string chat_str = (cur_pos == 0)
-            ? ("<|im_start|>system\nYou are a concise AI assistant.<|im_end|>\n"
-               "<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n")
-            : ("<|im_end|>\n<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n");
-        auto prompt_ids = bpe.encode(chat_str, model);
-        if (cur_pos > 0 && cur_pos + (uint32_t)prompt_ids.size() + 32u >= max_seq) {
-            // Auto-reset KV-cache if conversation exceeds context window
-            cur_pos = 0;
-            chat_str = "<|im_start|>system\nYou are a concise AI assistant.<|im_end|>\n"
-                       "<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n";
-            prompt_ids = bpe.encode(chat_str, model);
+    int sample_top256(float temp, float top_p, float repeat_penalty) {
+        const uint32_t* res = (const uint32_t*)d_out_u32.mapped;
+        if (temp <= 1e-5f && repeat_penalty <= 1.0001f) return (int)res[0];
+        struct Cand { int id; float val; };
+        Cand cs[256];
+        for (int i = 0; i < 256; ++i) {
+            int tid = (int)res[2 + i];
+            float v = 0.0f;
+            memcpy(&v, &res[258 + i], 4);
+            if (repeat_penalty > 1.0001f) {
+                for (int r : recent_tokens) {
+                    if (r == tid) { v = (v > 0.0f) ? (v / repeat_penalty) : (v * repeat_penalty); break; }
+                }
+            }
+            cs[i] = {tid, v};
         }
+        std::sort(cs, cs + 256, [](const Cand& a, const Cand& b) { return a.val > b.val; });
+        if (temp <= 1e-5f) return cs[0].id;
+        float mx = cs[0].val, inv_t = 1.0f / temp, sum = 0.0f;
+        float probs[256];
+        for (int i = 0; i < 256; ++i) { probs[i] = expf((cs[i].val - mx) * inv_t); sum += probs[i]; }
+        float inv_s = 1.0f / std::max(sum, 1e-12f);
+        for (int i = 0; i < 256; ++i) probs[i] *= inv_s;
+        float cum = 0.0f; int cut = 256;
+        for (int i = 0; i < 256; ++i) { cum += probs[i]; if (cum >= top_p) { cut = i + 1; break; } }
+        rng_state ^= rng_state << 13; rng_state ^= rng_state >> 7; rng_state ^= rng_state << 17;
+        float r = (float)(rng_state & 0xFFFFFFu) / (float)0x1000000u * cum;
+        float acc = 0.0f;
+        for (int i = 0; i < cut; ++i) { acc += probs[i]; if (r <= acc) return cs[i].id; }
+        return cs[0].id;
+    }
+
+    void generate_raw(const std::string& chat_str, int max_tokens, const std::function<void(const std::string&)>& on_token,
+                      double& prefill_tps, double& decode_tps, int& prompt_tokens, int& gen_tokens, uint32_t& nan_cnt,
+                      bool reset = false, float temp = 0.0f, float top_p = 0.95f, float repeat_penalty = 1.0f) {
+        memset(d_out_u32.mapped, 0, 520 * 4);
+        if (reset) reset_context();
+        auto prompt_ids = bpe.encode(chat_str, model);
+        prompt_tokens = (int)prompt_ids.size();
+        if (cur_pos > 0 && cur_pos + (uint32_t)prompt_ids.size() + 32u >= max_seq) reset_context();
+        bool use_samp = (temp > 1e-5f || repeat_penalty > 1.0001f);
         nan_cnt = 0;
         int next_id = 0;
 
@@ -759,8 +797,9 @@ struct GpuResidentEngine {
         for (size_t i = 0; i < prompt_ids.size(); ++i) {
             if (cur_pos >= max_seq - 1) break;
             bool last = (i + 1 == prompt_ids.size());
-            next_id = forward_single_submit(prompt_ids[i], cur_pos++, last, nan_cnt);
+            next_id = forward_single_submit(prompt_ids[i], cur_pos++, last, nan_cnt, last && use_samp);
         }
+        if (use_samp && !prompt_ids.empty()) next_id = sample_top256(temp, top_p, repeat_penalty);
         double prefill_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - tp0).count();
         prefill_tps = prompt_ids.size() / std::max(prefill_s, 1e-6);
 
@@ -769,11 +808,27 @@ struct GpuResidentEngine {
         for (int step = 0; step < max_tokens; ++step) {
             if (next_id == model.eos_token_id || cur_pos >= max_seq - 1) break;
             on_token(bpe.decode_token(next_id, model));
+            recent_tokens.push_back(next_id);
+            if (recent_tokens.size() > 64) recent_tokens.erase(recent_tokens.begin());
             gen_tokens++;
-            next_id = forward_single_submit(next_id, cur_pos++, true, nan_cnt);
+            next_id = forward_single_submit(next_id, cur_pos++, true, nan_cnt, use_samp);
+            if (use_samp) next_id = sample_top256(temp, top_p, repeat_penalty);
         }
         double gen_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - tg0).count();
         decode_tps = gen_tokens / std::max(gen_s, 1e-6);
+    }
+
+    void generate(const std::string& prompt, int max_tokens, const std::function<void(const std::string&)>& on_token,
+                  double& prefill_tps, double& decode_tps, int& gen_tokens, uint32_t& nan_cnt,
+                  bool keep_context = true, float temp = 0.0f, float top_p = 0.95f, float repeat_penalty = 1.0f) {
+        if (!keep_context) reset_context();
+        std::string chat_str = (cur_pos == 0)
+            ? ("<|im_start|>system\nYou are a concise AI assistant.<|im_end|>\n"
+               "<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n")
+            : ("<|im_end|>\n<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n");
+        int pt = 0;
+        generate_raw(chat_str, max_tokens, on_token, prefill_tps, decode_tps, pt, gen_tokens, nan_cnt,
+                     false, temp, top_p, repeat_penalty);
     }
 
     void destroy() {

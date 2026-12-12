@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dipolar-e8-llm"
-version = "1.2.0"
-description = "LUT-Free Dense E8 + FWHT-64 1-Submit/Token GPU-Resident LLM Engine (Vulkan 1.1+ / Apple Metal / Android APK) — Beats llama.cpp Q4_0 & IQ3_XXS on Qwen2.5-0.5B PPL (35 Lean 4 Declarations, 0 sorry)"
+version = "1.3.0"
+description = "LUT-Free Dense E8 + FWHT-64 1-Submit/Token GPU-Resident LLM Engine & OpenAI Server (Vulkan 1.1+ / Apple Metal / Android APK) — FP16 KV-Cache, Tool Calling & 39 Lean 4 Declarations (0 sorry)"
 readme = "README.md"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.9"

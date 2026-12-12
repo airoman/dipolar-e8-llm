@@ -1,8 +1,8 @@
 {
   "repository": "https://github.com/airoman/dipolar-e8-llm",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "concept_doi": "10.5281/zenodo.25101766",
-  "date": "2026-12-11",
+  "date": "2026-12-12",
   "entries": [
     {
       "id": "ppl_fp32_ref",
@@ -99,8 +99,8 @@
     },
     {
       "id": "lean4_declarations",
-      "value": 35,
-      "breakdown": "34 theorems + 1 helper lemma (int_sq_sub_even), 0 sorry, 10 SAT/LRAT bv_decide + 4 FWHT-8/64 orthogonality & GEMV invariance theorems",
+      "value": 39,
+      "breakdown": "38 theorems + 1 helper lemma (int_sq_sub_even), 0 sorry, 12 SAT/LRAT bv_decide (incl. fp16_kv_pack_roundtrip & packHalf2x16_finite_never_fp32_nan_or_inf) + 4 FWHT-8/64 + online softmax & temperature shift invariance",
       "source": "lean_project/DipolarLLMKernels/",
       "command": "dipolar-llm verify"
     }

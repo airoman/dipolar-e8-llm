@@ -85,7 +85,7 @@ public class MainActivity extends Activity {
             bg.execute(() -> {
                 nativeResetContext();
                 runOnUiThread(() -> {
-                    tvChat.setText("[New Chat — GPU KV-Cache cleared (0/2048)]\n");
+                    tvChat.setText("[New Chat — FP16 GPU KV-Cache cleared (0/4096)]\n");
                     tvStatus.setText("Context cleared.");
                 });
             });

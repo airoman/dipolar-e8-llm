@@ -323,21 +323,34 @@ kernel void dipolar_e8_transformer_ops_metal(
             b[idx0] = x0 * co - x1 * si; b[idx1] = x0 * si + x1 * co;
         }
         threadgroup_barrier(mem_flags::mem_device);
-        uint kv_off = pc.sign_hi + pos * kv_dim;
-        for (uint i = lid; i < kv_dim; i += 256u) { d[kv_off + i] = b[i]; e[kv_off + i] = c[i]; }
+        // FP16-packed KV-cache (2x memory reduction -> 8K-16K context on 8 GB Apple Silicon!)
+        uint kv_half = kv_dim >> 1u;
+        uint kv_off = pc.sign_hi + pos * kv_half;
+        device half2* kd_h2 = (device half2*)d;
+        device half2* vd_h2 = (device half2*)e;
+        for (uint j = lid; j < kv_half; j += 256u) {
+            kd_h2[kv_off + j] = half2(clamp(float2(b[2u * j], b[2u * j + 1u]), float2(-65504.0f), float2(65504.0f)));
+            vd_h2[kv_off + j] = half2(clamp(float2(c[2u * j], c[2u * j + 1u]), float2(-65504.0f), float2(65504.0f)));
+        }
     } else if (pc.op == 3u) {
         uint h = wgid, n_heads = pc.p0, n_kv = pc.p1, hd = pc.p2, pos = pc.p3;
         if (h >= n_heads) return;
-        uint kvh = h / (n_heads / n_kv), kv_dim = n_kv * hd, q_base = h * hd, kv_layer = pc.sign_hi;
+        uint kvh = h / (n_heads / n_kv), kv_half = (n_kv * hd) >> 1u, hd_half = hd >> 1u, q_base = h * hd, kv_layer = pc.sign_hi;
+        device const half2* kb_h2 = (device const half2*)b;
+        device const half2* vc_h2 = (device const half2*)c;
         float inv_sqrt_hd = rsqrt(float(hd));
         float running_max = -1e30f, running_sum = 0.0f, out_val = 0.0f;
         for (uint t0 = 0u; t0 <= pos; t0 += 256u) {
             uint t = t0 + lid;
             float score = -1e30f;
             if (t <= pos) {
-                uint k_off = kv_layer + t * kv_dim + kvh * hd;
+                uint k_off = kv_layer + t * kv_half + kvh * hd_half;
                 float dot_qk = 0.0f;
-                for (uint i = 0u; i < hd; ++i) dot_qk = fma(a[q_base + i], b[k_off + i], dot_qk);
+                for (uint j = 0u; j < hd_half; ++j) {
+                    float2 k2 = float2(kb_h2[k_off + j]);
+                    dot_qk = fma(a[q_base + 2u * j], k2.x, dot_qk);
+                    dot_qk = fma(a[q_base + 2u * j + 1u], k2.y, dot_qk);
+                }
                 score = dot_qk * inv_sqrt_hd;
             }
             s_sb[lid] = score; s_red[lid] = score;
@@ -363,8 +376,11 @@ kernel void dipolar_e8_transformer_ops_metal(
             if (lid < hd) {
                 out_val *= rescale_old;
                 uint t_end = min(pos + 1u, t0 + 256u);
+                uint pair_j = lid >> 1u;
+                bool is_hi = ((lid & 1u) != 0u);
                 for (uint tt = t0; tt < t_end; ++tt) {
-                    out_val = fma(s_sb[tt - t0], c[kv_layer + tt * kv_dim + kvh * hd + lid], out_val);
+                    float2 v2 = float2(vc_h2[kv_layer + tt * kv_half + kvh * hd_half + pair_j]);
+                    out_val = fma(s_sb[tt - t0], is_hi ? v2.y : v2.x, out_val);
                 }
             }
             running_max = new_max;
@@ -399,6 +415,10 @@ kernel void dipolar_e8_transformer_ops_metal(
         uint V = pc.p0;
         float best_v = -1e30f; uint best_i = 0u;
         for (uint i = lid; i < V; i += 256u) { float v = a[i]; if (v > best_v) { best_v = v; best_i = i; } }
+        if (pc.p1 == 1u) {
+            atomic_store_explicit(&u[2u + lid], best_i, memory_order_relaxed);
+            atomic_store_explicit(&u[258u + lid], as_type<uint>(best_v), memory_order_relaxed);
+        }
         s_red[lid] = best_v; s_idx[lid] = best_i;
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint s = 128u; s > 0u; s >>= 1u) {

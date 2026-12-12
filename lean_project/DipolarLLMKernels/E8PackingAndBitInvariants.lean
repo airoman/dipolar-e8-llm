@@ -175,4 +175,27 @@ theorem e8_vram_superblock_scaling_bound {P : ℝ} (hP : 0 < P) :
     P * (4.625 / 32 : ℝ) < P * (1 / 6 : ℝ) := by
   constructor <;> nlinarith
 
+/-- Theorem 35 (SAT/LRAT, v1.3.0): Exact 32-bit `packHalf2x16` / `unpackHalf2x16` roundtrip
+    for the FP16-packed GPU KV-cache (`op=2`/`op=3` in Vulkan & Metal). Packing any two 16-bit
+    half-precision words `(h0, h1)` into one 32-bit word and extracting low/high 16-bit lanes
+    recovers `(h0, h1)` bit-for-bit across all `2^32` combinations. -/
+theorem fp16_kv_pack_roundtrip (h0 h1 : BitVec 16) :
+    let packed : BitVec 32 := (h1.zeroExtend 32 <<< 16) ||| h0.zeroExtend 32
+    packed.extractLsb 15 0 = h0 ∧ packed.extractLsb 31 16 = h1 := by
+  dsimp only
+  bv_decide
+
+/-- Theorem 36 (SAT/LRAT IEEE-754 Hardware Safety, v1.3.0): When the upper FP16 element `h1`
+    in a `packHalf2x16` KV-cache word is finite (binary16 exponent bits `[14:10] ≠ 0x1F`,
+    enforced by clamping KV entries to `[-65504, 65504]`), the resulting 32-bit word is
+    mathematically guaranteed to NEVER form an IEEE-754 binary32 NaN or Inf bit pattern
+    (binary32 exponent bits `[30:23] ≠ 0xFF`). This certifies bit-safe storage of packed
+    `half2` pairs inside `float[]` Vulkan 1.1+ storage buffers with zero sNaN canonicalization. -/
+theorem packHalf2x16_finite_never_fp32_nan_or_inf (h0 h1 : BitVec 16)
+    (hfin : h1.extractLsb 14 10 ≠ 0x1F#5) :
+    let packed : BitVec 32 := (h1.zeroExtend 32 <<< 16) ||| h0.zeroExtend 32
+    packed.extractLsb 30 23 ≠ 0xFF#8 := by
+  dsimp only
+  bv_decide
+
 end DipolarLLMKernels

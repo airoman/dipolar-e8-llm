@@ -8,6 +8,26 @@
  */
 #include "dipolar_e8_gpu_resident.hpp"
 #include <iostream>
+#include <sstream>
+
+static std::string to_hex(const std::string& s) {
+    static const char* hd = "0123456789abcdef";
+    std::string o; o.reserve(s.size() * 2);
+    for (unsigned char c : s) { o.push_back(hd[c >> 4]); o.push_back(hd[c & 15]); }
+    return o;
+}
+
+static std::string from_hex(const std::string& h) {
+    std::string o; o.reserve(h.size() / 2);
+    auto hv = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return 0;
+    };
+    for (size_t i = 0; i + 1 < h.size(); i += 2) o.push_back((char)((hv(h[i]) << 4) | hv(h[i + 1])));
+    return o;
+}
 
 static std::vector<uint32_t> read_spv(const std::string& p) {
     std::ifstream f(p, std::ios::binary | std::ios::ate);
@@ -249,13 +269,15 @@ static int run_gpu_selftest(int gpu_idx, const std::string& gemv_spv_path) {
 int main(int argc, char** argv) {
     std::string gguf, gemv_spv = "shaders/dipolar_e8_dense_gemv.spv", ops_spv = "shaders/dipolar_e8_transformer_ops.spv";
     std::string prompt = "Explain in two clear sentences how Vulkan compute lets integrated GPUs run local LLMs.";
-    int gpu = 0, bits = 4, fwht = 64, max_toks = 128, ctx_len = 2048;
-    bool selftest = false, gpu_selftest = false, interactive = false;
+    int gpu = 0, bits = 4, fwht = 64, max_toks = 128, ctx_len = 4096;
+    float temp = 0.0f, top_p = 0.95f, repeat_penalty = 1.0f;
+    bool selftest = false, gpu_selftest = false, interactive = false, serve_stdio = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--selftest") selftest = true;
         else if (a == "--gpu-selftest") gpu_selftest = true;
         else if (a == "--interactive" || a == "-i") interactive = true;
+        else if (a == "--serve-stdio") serve_stdio = true;
         else if (a == "--gguf" && i + 1 < argc) gguf = argv[++i];
         else if (a == "--gemv-spv" && i + 1 < argc) gemv_spv = argv[++i];
         else if (a == "--ops-spv" && i + 1 < argc) ops_spv = argv[++i];
@@ -264,6 +286,9 @@ int main(int argc, char** argv) {
         else if (a == "--fwht" && i + 1 < argc) fwht = atoi(argv[++i]);
         else if (a == "--max-tokens" && i + 1 < argc) max_toks = atoi(argv[++i]);
         else if (a == "--ctx" && i + 1 < argc) ctx_len = atoi(argv[++i]);
+        else if (a == "--temp" && i + 1 < argc) temp = (float)atof(argv[++i]);
+        else if (a == "--top-p" && i + 1 < argc) top_p = (float)atof(argv[++i]);
+        else if (a == "--repeat-penalty" && i + 1 < argc) repeat_penalty = (float)atof(argv[++i]);
         else if (a == "--prompt" && i + 1 < argc) prompt = argv[++i];
     }
     if (selftest) return run_cpu_selftest();
@@ -278,7 +303,32 @@ int main(int argc, char** argv) {
         fprintf(stderr, "Init failed!\n"); return 1;
     }
     double load_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
-    printf("[Scenario B — 1-Submit/Token GPU-Resident] GPU [%d]: %s | %d-bit E8 + FWHT-%d | VRAM: %.2f MB (incl. E8 LM-head, 0 B LUT) | Ctx: %d | Loaded in %.2fs\n",
+
+    if (serve_stdio) {
+        printf("READY %u %.2f %s\n", eng.max_seq, (double)eng.total_vram_bytes / (1024.0 * 1024.0), eng.gpu_name.c_str());
+        fflush(stdout);
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            if (line == "QUIT") break;
+            if (line.rfind("REQ ", 0) != 0) continue;
+            std::istringstream iss(line.substr(4));
+            int rst = 1, mtok = 256;
+            float r_temp = 0.0f, r_topp = 0.95f, r_rep = 1.0f;
+            std::string hex_prompt;
+            iss >> rst >> mtok >> r_temp >> r_topp >> r_rep >> hex_prompt;
+            std::string raw_prompt = from_hex(hex_prompt);
+            double pp_tps = 0, tg_tps = 0; int pt = 0, gn = 0; uint32_t nc = 0;
+            eng.generate_raw(raw_prompt, mtok, [](const std::string& piece) {
+                if (!piece.empty()) { printf("TOK %s\n", to_hex(piece).c_str()); fflush(stdout); }
+            }, pp_tps, tg_tps, pt, gn, nc, rst != 0, r_temp, r_topp, r_rep);
+            printf("END %d %d %.2f %.2f %u %u %u\n", pt, gn, pp_tps, tg_tps, eng.cur_pos, eng.max_seq, nc);
+            fflush(stdout);
+        }
+        eng.destroy();
+        return 0;
+    }
+
+    printf("[Scenario B — 1-Submit/Token GPU-Resident] GPU [%d]: %s | %d-bit E8 + FWHT-%d | VRAM: %.2f MiB (FP16 KV, FP16 host embd, 0 B LUT) | Ctx: %d | Loaded in %.2fs\n",
            gpu, eng.gpu_name.c_str(), bits, fwht, (double)eng.total_vram_bytes / (1024.0 * 1024.0), ctx_len, load_s);
 
     auto run_turn = [&](const std::string& msg) {
@@ -286,7 +336,7 @@ int main(int argc, char** argv) {
         double pp_tps = 0, tg_tps = 0; int gen_n = 0; uint32_t nan_c = 0;
         eng.generate(msg, max_toks, [](const std::string& piece) {
             printf("%s", piece.c_str()); fflush(stdout);
-        }, pp_tps, tg_tps, gen_n, nan_c, true);
+        }, pp_tps, tg_tps, gen_n, nan_c, true, temp, top_p, repeat_penalty);
         printf("\n[Stats] GPU: %s | 1-Submit/Tok | Prefill: %.1f tok/s | Decode: %d tok @ %.2f tok/s | Ctx: %u/%u | Non-Finite: %u\n",
                eng.gpu_name.c_str(), pp_tps, gen_n, tg_tps, eng.cur_pos, eng.max_seq, nan_c);
     };
