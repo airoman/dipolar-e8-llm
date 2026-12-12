@@ -48,10 +48,13 @@ cd dipolar-e8-llm
 pip install -e .
 ollama pull qwen2.5:0.5b-instruct-q8_0
 
-# 1. Live end-to-end native Apple Silicon Metal chat (FWHT-64 + 0 B LUT, zero-copy Unified Memory):
+# 1. Live multi-turn interactive native Apple Silicon Metal chat (persistent GPU KV-cache, /reset to clear):
+dipolar-llm chat --bits 4 --interactive
+
+# 2. Single-shot native Apple Silicon Metal prompt (FWHT-64 + 0 B LUT, zero-copy Unified Memory):
 dipolar-llm chat --bits 4 --prompt "Explain how Apple Silicon unified memory runs local LLMs."
 
-# 2. Batched Metal GEMV bandwidth benchmark (4096^2 & 16384^2, hardware GPU timestamps, Physical GB/s):
+# 3. Batched Metal GEMV bandwidth benchmark (4096^2 & 16384^2, hardware GPU timestamps, Physical GB/s):
 clang++ -O3 -std=c++20 -fobjc-arc -framework Metal -framework Foundation \
     engine/bench_metal_macmini.mm -o bench_metal_macmini
 ./bench_metal_macmini shaders/dipolar_e8_dense_gemv.metal
@@ -84,8 +87,9 @@ Or open [`demo/can_my_device_run_this_llm.html`](demo/can_my_device_run_this_llm
 
 ```bash
 # [Windows / Linux — Vulkan 1.1+] Live 1-Submit/Token GPU-Resident Dense E8 + FWHT-64 chat on your GPU:
-dipolar-llm chat --gpu 0 --bits 4 --prompt "Explain how Vulkan compute runs local LLMs."   # Discrete GPU (RTX / RX)
-dipolar-llm chat --gpu 1 --bits 4 --prompt "Explain how Vulkan compute runs local LLMs."   # Integrated AMD/Intel iGPU
+dipolar-llm chat --gpu 0 --bits 4 --interactive                                            # Multi-turn chat (persistent GPU KV-cache, /reset to clear)
+dipolar-llm chat --gpu 0 --bits 4 --prompt "Explain how Vulkan compute runs local LLMs."   # Single-shot on discrete GPU (RTX / RX)
+dipolar-llm chat --gpu 1 --bits 4 --prompt "Explain how Vulkan compute runs local LLMs."   # Single-shot on integrated AMD/Intel iGPU
 dipolar-llm chat --gpu 1 --bits 3                                                          # 3.625 bpw (230.0 MB VRAM incl. E8 LM-head)
 
 # [Windows / Linux — Vulkan 1.4] Multi-GPU GEMV benchmark on YOUR local Ollama GGUF model:

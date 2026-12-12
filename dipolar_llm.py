@@ -137,8 +137,12 @@ def cmd_chat(args):
                 "--bits", str(args.bits),
                 "--fwht", str(args.fwht),
                 "--max-tokens", str(args.max_tokens),
-                "--prompt", args.prompt,
+                "--ctx", str(args.ctx),
             ]
+            if args.interactive:
+                cmd.append("--interactive")
+            else:
+                cmd += ["--prompt", args.prompt]
         else:
             exe = tmp_dir / ("dipolar_e8_resident.exe" if os.name == "nt" else "dipolar_e8_resident")
             build_resident_engine(exe)
@@ -151,8 +155,12 @@ def cmd_chat(args):
                 "--bits", str(args.bits),
                 "--fwht", str(args.fwht),
                 "--max-tokens", str(args.max_tokens),
-                "--prompt", args.prompt,
+                "--ctx", str(args.ctx),
             ]
+            if args.interactive:
+                cmd.append("--interactive")
+            else:
+                cmd += ["--prompt", args.prompt]
         run_step(cmd)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -232,7 +240,9 @@ def main():
     p_chat.add_argument("--gpu", type=int, default=0, help="Vulkan GPU index (0=primary, 1=integrated iGPU)")
     p_chat.add_argument("--bits", type=int, choices=[2, 3, 4], default=4, help="Quantization bit-width (4=4.625, 3=3.625, 2=2.625 bpw)")
     p_chat.add_argument("--fwht", type=int, choices=[0, 64], default=64, help="FWHT incoherence block size (64=default, or 0=raw)")
-    p_chat.add_argument("--max-tokens", type=int, default=64, help="Maximum generated tokens")
+    p_chat.add_argument("--max-tokens", type=int, default=128, help="Maximum generated tokens per turn")
+    p_chat.add_argument("--ctx", type=int, default=2048, help="GPU KV-cache context window length (default: 2048)")
+    p_chat.add_argument("-i", "--interactive", action="store_true", help="Multi-turn interactive chat with persistent GPU KV-cache (/reset to clear, /exit to quit)")
     p_chat.add_argument("--prompt", type=str, default="Explain in two short sentences how Vulkan compute lets integrated GPUs run local AI models.")
     p_chat.set_defaults(func=cmd_chat)
 

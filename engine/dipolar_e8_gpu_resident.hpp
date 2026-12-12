@@ -731,21 +731,35 @@ struct GpuResidentEngine {
         return need_argmax ? (int)res[0] : 0;
     }
 
+    uint32_t cur_pos = 0;
+
+    void reset_context() { cur_pos = 0; }
+
     void generate(const std::string& prompt, int max_tokens, const std::function<void(const std::string&)>& on_token,
-                  double& prefill_tps, double& decode_tps, int& gen_tokens, uint32_t& nan_cnt) {
+                  double& prefill_tps, double& decode_tps, int& gen_tokens, uint32_t& nan_cnt,
+                  bool keep_context = true) {
         memset(d_out_u32.mapped, 0, 16);
-        std::string chat_str =
-            "<|im_start|>system\nYou are a concise AI assistant.<|im_end|>\n"
-            "<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n";
+        if (!keep_context) cur_pos = 0;
+        std::string chat_str = (cur_pos == 0)
+            ? ("<|im_start|>system\nYou are a concise AI assistant.<|im_end|>\n"
+               "<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n")
+            : ("<|im_end|>\n<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n");
         auto prompt_ids = bpe.encode(chat_str, model);
-        uint32_t pos = 0;
+        if (cur_pos > 0 && cur_pos + (uint32_t)prompt_ids.size() + 32u >= max_seq) {
+            // Auto-reset KV-cache if conversation exceeds context window
+            cur_pos = 0;
+            chat_str = "<|im_start|>system\nYou are a concise AI assistant.<|im_end|>\n"
+                       "<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n";
+            prompt_ids = bpe.encode(chat_str, model);
+        }
         nan_cnt = 0;
         int next_id = 0;
 
         auto tp0 = std::chrono::high_resolution_clock::now();
         for (size_t i = 0; i < prompt_ids.size(); ++i) {
+            if (cur_pos >= max_seq - 1) break;
             bool last = (i + 1 == prompt_ids.size());
-            next_id = forward_single_submit(prompt_ids[i], pos++, last, nan_cnt);
+            next_id = forward_single_submit(prompt_ids[i], cur_pos++, last, nan_cnt);
         }
         double prefill_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - tp0).count();
         prefill_tps = prompt_ids.size() / std::max(prefill_s, 1e-6);
@@ -753,10 +767,10 @@ struct GpuResidentEngine {
         gen_tokens = 0;
         auto tg0 = std::chrono::high_resolution_clock::now();
         for (int step = 0; step < max_tokens; ++step) {
-            if (next_id == model.eos_token_id || pos >= max_seq - 1) break;
+            if (next_id == model.eos_token_id || cur_pos >= max_seq - 1) break;
             on_token(bpe.decode_token(next_id, model));
             gen_tokens++;
-            next_id = forward_single_submit(next_id, pos++, true, nan_cnt);
+            next_id = forward_single_submit(next_id, cur_pos++, true, nan_cnt);
         }
         double gen_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - tg0).count();
         decode_tps = gen_tokens / std::max(gen_s, 1e-6);

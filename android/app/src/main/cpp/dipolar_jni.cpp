@@ -42,7 +42,7 @@ Java_com_dipolar_e8llm_MainActivity_nativeInitModel(
 
     auto eng = std::make_unique<dipolar::GpuResidentEngine>();
     auto t0 = std::chrono::high_resolution_clock::now();
-    bool ok = eng->init(0, gemv_spv, ops_spv, path, (uint32_t)bits, (uint32_t)fwht, 1024);
+    bool ok = eng->init(0, gemv_spv, ops_spv, path, (uint32_t)bits, (uint32_t)fwht, 2048);
     double load_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
     if (!ok) {
         return env->NewStringUTF("ERROR: Vulkan 1.1+ init or GGUF load failed (use a Q8_0 or F32 GGUF).");
@@ -85,8 +85,14 @@ Java_com_dipolar_e8llm_MainActivity_nativeGenerate(
 
     char stats[256];
     snprintf(stats, sizeof(stats),
-             "1-Submit/Tok | Prefill: %.1f tok/s | Decode: %d tok @ %.2f tok/s | NaN: %u",
-             pp_tps, gen_n, tg_tps, nan_c);
+             "1-Submit/Tok | Prefill: %.1f tok/s | Decode: %d tok @ %.2f tok/s | Ctx: %u/%u | NaN: %u",
+             pp_tps, gen_n, tg_tps, g_engine->cur_pos, g_engine->max_seq, nan_c);
     LOGI("%s", stats);
     return env->NewStringUTF(stats);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_dipolar_e8llm_MainActivity_nativeResetContext(JNIEnv* /*env*/, jobject /*thiz*/) {
+    std::lock_guard<std::mutex> lk(g_mtx);
+    if (g_engine) g_engine->reset_context();
 }

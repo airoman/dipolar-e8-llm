@@ -30,6 +30,7 @@ public class MainActivity extends Activity {
 
     private native String nativeInitModel(AssetManager assets, String ggufPath, int bits, int fwht);
     private native String nativeGenerate(String prompt, int maxTokens);
+    private native void nativeResetContext();
 
     private TextView tvStatus;
     private TextView tvChat;
@@ -69,12 +70,26 @@ public class MainActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         btnPick = makeBtn("Load GGUF", "#2563EB");
-        btnBits = makeBtn("Mode: 4.625 bpw (FWHT-64)", "#7C3AED");
+        btnBits = makeBtn("4.625 bpw", "#7C3AED");
+        Button btnReset = makeBtn("New Chat", "#475569");
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        lp1.setMargins(0, 0, 12, 0);
+        lp1.setMargins(0, 0, 8, 0);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp2.setMargins(0, 0, 8, 0);
         bar.addView(btnPick, lp1);
-        bar.addView(btnBits, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
+        bar.addView(btnBits, lp2);
+        bar.addView(btnReset, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f));
         root.addView(bar);
+
+        btnReset.setOnClickListener(v -> {
+            bg.execute(() -> {
+                nativeResetContext();
+                runOnUiThread(() -> {
+                    tvChat.setText("[New Chat — GPU KV-Cache cleared (0/2048)]\n");
+                    tvStatus.setText("Context cleared.");
+                });
+            });
+        });
 
         svChat = new ScrollView(this);
         svChat.setBackgroundColor(Color.parseColor("#111827"));
@@ -120,7 +135,7 @@ public class MainActivity extends Activity {
 
         btnBits.setOnClickListener(v -> {
             currentBits = (currentBits == 4) ? 3 : 4;
-            btnBits.setText(currentBits == 4 ? "Mode: 4.625 bpw (FWHT-64)" : "Mode: 3.625 bpw (FWHT-64)");
+            btnBits.setText(currentBits == 4 ? "4.625 bpw" : "3.625 bpw");
             if (loadedGgufPath != null) loadModelAsync(loadedGgufPath);
         });
 
@@ -131,10 +146,11 @@ public class MainActivity extends Activity {
             }
             String prompt = etPrompt.getText().toString().trim();
             if (prompt.isEmpty()) return;
+            etPrompt.setText("");
             btnSend.setEnabled(false);
             appendChat("\n[You] " + prompt + "\n[E8 GPU] ");
             bg.execute(() -> {
-                String stats = nativeGenerate(prompt, 96);
+                String stats = nativeGenerate(prompt, 128);
                 runOnUiThread(() -> {
                     appendChat("\n[" + stats + "]\n");
                     tvStatus.setText(stats);

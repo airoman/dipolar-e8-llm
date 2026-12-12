@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iostream>
 #include <limits>
 #include <string>
 #include <unordered_map>
@@ -481,17 +482,19 @@ int main(int argc, char** argv) {
     @autoreleasepool {
         std::string gguf_path, metal_path = "shaders/dipolar_e8_dense_gemv.metal";
         std::string prompt = "Explain in two clear sentences how Apple Silicon unified memory runs local LLMs.";
-        int bits = 4, fwht_block = 64, max_tokens = 64;
-        bool run_selftest = false, run_selftest_ops = false;
+        int bits = 4, fwht_block = 64, max_tokens = 128, ctx_len = 2048;
+        bool run_selftest = false, run_selftest_ops = false, interactive = false;
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
             if (a == "--selftest") run_selftest = true;
             else if (a == "--selftest-ops") run_selftest_ops = true;
+            else if (a == "--interactive" || a == "-i") interactive = true;
             else if (a == "--gguf" && i + 1 < argc) gguf_path = argv[++i];
             else if (a == "--metal" && i + 1 < argc) metal_path = argv[++i];
             else if (a == "--bits" && i + 1 < argc) bits = atoi(argv[++i]);
             else if (a == "--fwht" && i + 1 < argc) fwht_block = atoi(argv[++i]);
             else if (a == "--max-tokens" && i + 1 < argc) max_tokens = atoi(argv[++i]);
+            else if (a == "--ctx" && i + 1 < argc) ctx_len = atoi(argv[++i]);
             else if (a == "--prompt" && i + 1 < argc) prompt = argv[++i];
         }
         if (run_selftest_ops) {
@@ -697,14 +700,10 @@ int main(int argc, char** argv) {
         lm_w.clear(); lm_w.shrink_to_fit();
 
         double pack_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t_pack0).count();
-        printf("[Unified RAM] All %d layers + GPU E8 LM-head packed in %.2fs | Active Weight Memory: %.2f MB (0 B LUT)\n",
-               m.n_layers, pack_s, (double)mtl.total_vram_bytes / (1024.0 * 1024.0));
+        printf("[Unified RAM] All %d layers + GPU E8 LM-head packed in %.2fs | Packed E8 GPU: %.2f MiB (0 B LUT) | Ctx: %d\n",
+               m.n_layers, pack_s, (double)mtl.total_vram_bytes / (1024.0 * 1024.0), ctx_len);
 
-        std::string chat_str =
-            "<|im_start|>system\nYou are a concise AI assistant.<|im_end|>\n"
-            "<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n";
-        auto prompt_ids = bpe.encode(chat_str, m);
-        int max_seq = (int)prompt_ids.size() + max_tokens + 16;
+        int max_seq = std::max(ctx_len, max_tokens + 256);
 
         // 100% GPU-Resident scratch + KV-cache buffers in Apple Silicon Unified Memory
         id<MTLBuffer> d_x       = mtl.alloc_bytes((size_t)D * 4);
@@ -792,27 +791,63 @@ int main(int argc, char** argv) {
             }
         };
 
-        printf("\n[Prompt] %s\n[Response] ", prompt.c_str()); fflush(stdout);
-        auto t_p0 = std::chrono::high_resolution_clock::now();
-        int next_id = 0;
-        for (size_t i = 0; i < prompt_ids.size(); ++i) {
-            bool is_last = (i + 1 == prompt_ids.size());
-            next_id = forward_1submit(prompt_ids[i], (int)i, is_last);
-        }
-        double prefill_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t_p0).count();
+        int cur_pos = 0;
+        auto run_turn = [&](const std::string& user_msg) {
+            std::string turn_str = (cur_pos == 0)
+                ? ("<|im_start|>system\nYou are a concise AI assistant.<|im_end|>\n"
+                   "<|im_start|>user\n" + user_msg + "<|im_end|>\n<|im_start|>assistant\n")
+                : ("<|im_end|>\n<|im_start|>user\n" + user_msg + "<|im_end|>\n<|im_start|>assistant\n");
+            auto turn_ids = bpe.encode(turn_str, m);
+            if (cur_pos > 0 && cur_pos + (int)turn_ids.size() + 32 >= max_seq) {
+                cur_pos = 0;
+                turn_str = "<|im_start|>system\nYou are a concise AI assistant.<|im_end|>\n"
+                           "<|im_start|>user\n" + user_msg + "<|im_end|>\n<|im_start|>assistant\n";
+                turn_ids = bpe.encode(turn_str, m);
+                printf("[Context auto-reset: reached %d tokens]\n", max_seq);
+            }
+            printf("[Response] "); fflush(stdout);
+            auto t_p0 = std::chrono::high_resolution_clock::now();
+            int next_id = 0;
+            for (size_t i = 0; i < turn_ids.size(); ++i) {
+                if (cur_pos >= max_seq - 1) break;
+                bool is_last = (i + 1 == turn_ids.size());
+                next_id = forward_1submit(turn_ids[i], cur_pos++, is_last);
+            }
+            double prefill_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t_p0).count();
 
-        int pos = (int)prompt_ids.size(), gen_count = 0;
-        auto t_g0 = std::chrono::high_resolution_clock::now();
-        for (int step = 0; step < max_tokens; ++step) {
-            if (next_id == m.eos_token_id) break;
-            printf("%s", bpe.decode_token(next_id, m).c_str()); fflush(stdout);
-            gen_count++;
-            next_id = forward_1submit(next_id, pos++, true);
+            int gen_count = 0;
+            auto t_g0 = std::chrono::high_resolution_clock::now();
+            for (int step = 0; step < max_tokens; ++step) {
+                if (next_id == m.eos_token_id || cur_pos >= max_seq - 1) break;
+                printf("%s", bpe.decode_token(next_id, m).c_str()); fflush(stdout);
+                gen_count++;
+                next_id = forward_1submit(next_id, cur_pos++, true);
+            }
+            double gen_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t_g0).count();
+            printf("\n[Stats] GPU: %s (Metal 1-Submit GPU-Resident) | Dense E8 %.3f bpw (FWHT-%u) | Prefill: %zu tok (%.1f tok/s) | Decode: %d tok in %.2fs (%.2f tok/s) | Ctx: %d/%d | Non-Finite: %d\n",
+                   mtl.gpu_name.c_str(), bpw, fw, turn_ids.size(), turn_ids.size() / std::max(prefill_s, 1e-6),
+                   gen_count, gen_s, gen_count / std::max(gen_s, 1e-6), cur_pos, max_seq, nf);
+        };
+
+        if (interactive) {
+            printf("\n=== Interactive Multi-Turn Apple Metal GPU KV-Cache Chat (type /reset to clear context, /exit to quit) ===\n");
+            std::string line;
+            while (true) {
+                printf("\n[You] "); fflush(stdout);
+                if (!std::getline(std::cin, line)) break;
+                if (line == "/exit" || line == "/quit" || line == "exit" || line == "quit") break;
+                if (line == "/reset" || line == "/clear") {
+                    cur_pos = 0;
+                    printf("[Context cleared: Metal GPU KV-cache reset to 0/%d]\n", max_seq);
+                    continue;
+                }
+                if (line.empty()) continue;
+                run_turn(line);
+            }
+        } else {
+            printf("\n[Prompt] %s\n", prompt.c_str());
+            run_turn(prompt);
         }
-        double gen_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t_g0).count();
-        printf("\n\n[Stats] GPU: %s (Metal 1-Submit GPU-Resident) | Dense E8 %.3f bpw (FWHT-%u) | Prefill: %zu tok (%.1f tok/s) | Decode: %d tok in %.2fs (%.2f tok/s) | Non-Finite: %d\n",
-               mtl.gpu_name.c_str(), bpw, fw, prompt_ids.size(), prompt_ids.size() / std::max(prefill_s, 1e-6),
-               gen_count, gen_s, gen_count / std::max(gen_s, 1e-6), nf);
     }
     return 0;
 }
