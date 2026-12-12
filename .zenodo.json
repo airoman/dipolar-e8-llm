@@ -10,7 +10,7 @@
       "orcid": "0009-0005-6194-1845"
     }
   ],
-  "description": "LUT-free Dense E8 + FWHT-64 lattice LLM quantization (Production: 3.625 / 4.625 bpw; Experimental: 2.625 bpw; 0 B LUT) with a 1-Submit/Token GPU-resident Vulkan 1.1+ engine (up to 325 tok/s RTX 5060 Ti, 24 tok/s 2-CU AMD iGPU), native ~1.4 MB Android ARM64 APK (verified live on Snapdragon 680 / Adreno 610: 7.74 tok/s SmolLM2-135M, 0 NaN), native Apple Silicon Metal backend, reproducible mainline llama.cpp external baselines (E8+FWHT-64 4.625 bpw PPL 24.14 beats real llama.cpp Q4_0 --pure 24.79 and IQ3_XXS 25.42 on 2,252 predictions), and 35 machine-checked Lean 4 declarations (34 theorems + 1 lemma, 0 sorry).",
+  "description": "LUT-free Dense E8 + FWHT-64 lattice LLM quantization (Production: 3.625 / 4.625 bpw; Experimental: 2.625 bpw; 0 B LUT) with a 1-Submit/Token GPU-resident Vulkan 1.1+ engine (214–325 tok/s RTX 5060 Ti, 19.6–24 tok/s 2-CU AMD iGPU), native ~1.4 MB Android ARM64 APK (verified live on Snapdragon 680 / Adreno 610: 7.74 tok/s SmolLM2-135M, 0 NaN), native Apple Silicon Metal backend with --selftest, reproducible mainline llama.cpp external baselines (E8+FWHT-64 4.625 bpw PPL 24.14 beats real llama.cpp Q4_0 --pure 24.79 and IQ3_XXS 25.42 on 2,252 predictions), and 35 machine-checked Lean 4 declarations (34 theorems + 1 lemma, 0 sorry).",
   "keywords": [
     "LLM",
     "E8 lattice quantization",

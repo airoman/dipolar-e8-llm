@@ -50,8 +50,7 @@ def find_ollama_gguf(prefer_small=False):
         return None
 
 
-def build_chat_engine(out_exe):
-    src = ROOT / "engine" / "dipolar_e8_chat_vulkan.cpp"
+def build_vulkan_src(src, out_exe, need_openmp=False):
     vk = os.environ.get("VULKAN_SDK")
     if os.name == "nt":
         if not vk and pathlib.Path("C:/VulkanSDK").exists():
@@ -66,18 +65,25 @@ def build_chat_engine(out_exe):
         if not compiler:
             print("ERROR: g++ or clang++ not found in PATH.", file=sys.stderr)
             sys.exit(1)
-        cmd = [compiler, "-O3", "-fopenmp", "-std=c++20", f"-I{vk}/Include", str(src), f"{vk}/Lib/vulkan-1.lib", "-o", str(out_exe)]
+        flags = ["-O3", "-std=c++20"] + (["-fopenmp"] if need_openmp else [])
+        cmd = [compiler, *flags, f"-I{vk}/Include", str(src), f"{vk}/Lib/vulkan-1.lib", "-o", str(out_exe)]
     else:
         compiler = shutil.which("clang++") or shutil.which("g++")
         if not compiler:
             print("ERROR: clang++ or g++ not found in PATH.", file=sys.stderr)
             sys.exit(1)
         is_termux = "com.termux" in os.environ.get("PREFIX", "")
-        if is_termux:
-            cmd = [compiler, "-O3", "-std=c++20", "-pthread", str(src), "-lvulkan", "-o", str(out_exe)]
-        else:
-            cmd = [compiler, "-O3", "-fopenmp", "-std=c++20", "-pthread", str(src), "-lvulkan", "-o", str(out_exe)]
+        flags = ["-O3", "-std=c++20", "-pthread"] + (["-fopenmp"] if (need_openmp and not is_termux) else [])
+        cmd = [compiler, *flags, str(src), "-lvulkan", "-o", str(out_exe)]
     run_step(cmd)
+
+
+def build_chat_engine(out_exe):
+    build_vulkan_src(ROOT / "engine" / "dipolar_e8_chat_vulkan.cpp", out_exe, need_openmp=True)
+
+
+def build_resident_engine(out_exe):
+    build_vulkan_src(ROOT / "engine" / "dipolar_e8_resident_cli.cpp", out_exe, need_openmp=False)
 
 
 def cmd_doctor(_args):
@@ -134,12 +140,13 @@ def cmd_chat(args):
                 "--prompt", args.prompt,
             ]
         else:
-            exe = tmp_dir / ("dipolar_e8_chat.exe" if os.name == "nt" else "dipolar_e8_chat")
-            build_chat_engine(exe)
+            exe = tmp_dir / ("dipolar_e8_resident.exe" if os.name == "nt" else "dipolar_e8_resident")
+            build_resident_engine(exe)
             cmd = [
                 str(exe),
                 "--gguf", str(gguf),
-                "--spv", str(ROOT / "shaders" / "dipolar_e8_dense_gemv.spv"),
+                "--gemv-spv", str(ROOT / "shaders" / "dipolar_e8_dense_gemv.spv"),
+                "--ops-spv", str(ROOT / "shaders" / "dipolar_e8_transformer_ops.spv"),
                 "--gpu", str(args.gpu),
                 "--bits", str(args.bits),
                 "--fwht", str(args.fwht),
@@ -224,7 +231,7 @@ def main():
     p_chat.add_argument("--gguf", type=str, default=None, help="Path to local Q8_0/F32 GGUF model")
     p_chat.add_argument("--gpu", type=int, default=0, help="Vulkan GPU index (0=primary, 1=integrated iGPU)")
     p_chat.add_argument("--bits", type=int, choices=[2, 3, 4], default=4, help="Quantization bit-width (4=4.625, 3=3.625, 2=2.625 bpw)")
-    p_chat.add_argument("--fwht", type=int, choices=[0, 8, 64], default=64, help="FWHT incoherence block size (64=default v1.1, 8, or 0=raw)")
+    p_chat.add_argument("--fwht", type=int, choices=[0, 64], default=64, help="FWHT incoherence block size (64=default, or 0=raw)")
     p_chat.add_argument("--max-tokens", type=int, default=64, help="Maximum generated tokens")
     p_chat.add_argument("--prompt", type=str, default="Explain in two short sentences how Vulkan compute lets integrated GPUs run local AI models.")
     p_chat.set_defaults(func=cmd_chat)

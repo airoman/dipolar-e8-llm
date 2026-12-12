@@ -4,7 +4,7 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Lean 4](https://img.shields.io/badge/Lean_4-v4.36.0_·_35_Declarations_(34_Theorems_%2B_1_Lemma)_·_0_sorry-16a34a.svg)](lean_project/DipolarLLMKernels/)
 [![Vulkan 1.1+ & Metal](https://img.shields.io/badge/Backends-Vulkan_1.1%2B_%7C_Apple_Metal_%7C_Android_APK_%7C_CUDA_%7C_WGSL-dc2626.svg)](shaders/)
-[![1-Submit GPU-Resident](https://img.shields.io/badge/1--Submit_GPU--Resident-214–325_tok%2Fs_RTX_%7C_24_tok%2Fs_AMD_iGPU_%7C_0_NaN-7c3aed.svg)](engine/dipolar_e8_gpu_resident.hpp)
+[![1-Submit GPU-Resident](https://img.shields.io/badge/1--Submit_GPU--Resident-214–325_tok%2Fs_RTX_%7C_19.6–24_tok%2Fs_AMD_iGPU_%7C_0_NaN-7c3aed.svg)](engine/dipolar_e8_gpu_resident.hpp)
 
 **End-to-end LUT-free Dense $`E_8`$ + `FWHT-64` lattice LLM inference (`3.625 / 4.625 bpw` production, `0 B LUT`, `0 NaN`) running via a 1-Submit/Token GPU-resident Vulkan 1.1+ engine on NVIDIA RTX (`214–325.4 tok/s` depending on burst/prompt length, `272.6 MB` VRAM incl. E8 LM-head), integrated 2-CU AMD Radeon iGPU (`23.99 tok/s` decode / `29.5 tok/s` prefill), a native `≈1.4 MB` Android ARM64 APK (verified live on Snapdragon 680 / Adreno 610: `7.74 tok/s` on `SmolLM2-135M`, `0 NaN`), and native Apple Silicon Metal (`engine/dipolar_e8_chat_metal.mm` with `--selftest`). On `Qwen2.5-0.5B-Instruct` (`2,257` tokens / `2,252` evaluated predictions, zero calibration data), `E8 + FWHT-64` (`4.625 bpw`, `272.6 MB` active VRAM incl. LM-head, `0 B LUT`) achieves `PPL = 24.14` — beating real mainline `llama.cpp Q4_0 --pure` (`24.79`, `335.8 MB`, `-2.6%`) and `llama.cpp IQ3_XXS` (`25.42`, `324.6 MB`, `-5.0%`), backed by 35 Lean 4 declarations (`34 theorems + 1 lemma`, `0 sorry`) compiled in CI.**
 
@@ -86,7 +86,7 @@ Or open [`demo/can_my_device_run_this_llm.html`](demo/can_my_device_run_this_llm
 # [Windows / Linux — Vulkan 1.4] Live end-to-end Dense E8 chat on your GPU:
 dipolar-llm chat --gpu 0 --bits 4 --prompt "Explain how Vulkan compute runs local LLMs."   # Discrete GPU (RTX / RX)
 dipolar-llm chat --gpu 1 --bits 4 --prompt "Explain how Vulkan compute runs local LLMs."   # Integrated AMD/Intel iGPU
-dipolar-llm chat --gpu 1 --bits 3                                                          # 3.625 bpw (154.6 MB VRAM)
+dipolar-llm chat --gpu 1 --bits 3                                                          # 3.625 bpw (230.0 MB VRAM incl. E8 LM-head)
 
 # [Windows / Linux — Vulkan 1.4] Multi-GPU GEMV benchmark on YOUR local Ollama GGUF model:
 dipolar-llm bench-ollama
@@ -153,7 +153,7 @@ Unlike CUDA-only quantizers (`QuIP#`, `QTIP`, `Marlin`, `AWQ`, `ExLlamaV2`), Dip
 | `E8 Raw` (`v1.0`, no `FWHT-64`) | Pure 24-layer $`E_8`$ (`0 B LUT`) | `3.625 bpw` | `4.4989` | `89.92` | `v1.0.0` baseline (`-29.8%` vs `Q3_0-style`) |
 | `Q3_0-style` *(internal symmetric)* | Pure 24-layer block-32 symmetric | `3.500 bpw` | `4.8521` | `128.01` | Internal symmetric 3-bit baseline |
 
-> **2-Bit (`2.625 bpw`) — Honest Status in `v1.1.0`:** `FWHT-64` cuts raw `E8 2.625 bpw` PPL by **4.5×** (`6.74M` → `1.49M`, beating `Q2_0-style` `3.24M` by 2.2×), but pure data-free 2-bit on a tiny `0.5B` model still collapses end-to-end without Hessian/GPTQ/iMatrix calibration (notice `llama.cpp Q2_K` only survives by upgrading critical layers to 3–4 bit). We keep `2.625 bpw` marked experimental until Hessian/iMatrix calibration or larger-model (`7B+`) validation is added.
+> **2-Bit (`2.625 bpw`) — Honest Status in `v1.2.0`:** `FWHT-64` cuts raw `E8 2.625 bpw` PPL by **4.5×** (`6.74M` → `1.49M`, beating `Q2_0-style` `3.24M` by 2.2×), but pure data-free 2-bit on a tiny `0.5B` model still collapses end-to-end without Hessian/GPTQ/iMatrix calibration (notice `llama.cpp Q2_K` only survives by upgrading critical layers to 3–4 bit). We keep `2.625 bpw` marked experimental until Hessian/iMatrix calibration or larger-model (`7B+`) validation is added.
 
 ---
 
