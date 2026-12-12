@@ -44,7 +44,7 @@
       "value": 59.05,
       "prefill_tok_s": 70.9,
       "unit": "tok/s",
-      "protocol": "Qwen2.5-0.5B-Instruct, 4.625 bpw E8 + FWHT-64, 272.61 MB Unified RAM (incl. GPU E8 LM-head), 25-token prompt, 256-token greedy decode in 4.34s, 1 MTLCommandBuffer/token, 0 NaN",
+      "protocol": "Qwen2.5-0.5B-Instruct, 4.625 bpw E8 + FWHT-64, 272.61 MiB packed E8 GPU weights (197.3 MiB 24 layers + 75.1 MiB E8 LM-head) + 519.3 MiB FP32 tok_embd host lookup table (~803 MiB total RSS), 25-token prompt, 256-token greedy decode in 4.34s, 1 MTLCommandBuffer/token, 0 NaN",
       "device": "Apple M1 (MacBook Air 8 GB, Native Metal)",
       "command": "dipolar-llm chat --bits 4 --max-tokens 256"
     },

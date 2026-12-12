@@ -482,16 +482,136 @@ int main(int argc, char** argv) {
         std::string gguf_path, metal_path = "shaders/dipolar_e8_dense_gemv.metal";
         std::string prompt = "Explain in two clear sentences how Apple Silicon unified memory runs local LLMs.";
         int bits = 4, fwht_block = 64, max_tokens = 64;
-        bool run_selftest = false;
+        bool run_selftest = false, run_selftest_ops = false;
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
             if (a == "--selftest") run_selftest = true;
+            else if (a == "--selftest-ops") run_selftest_ops = true;
             else if (a == "--gguf" && i + 1 < argc) gguf_path = argv[++i];
             else if (a == "--metal" && i + 1 < argc) metal_path = argv[++i];
             else if (a == "--bits" && i + 1 < argc) bits = atoi(argv[++i]);
             else if (a == "--fwht" && i + 1 < argc) fwht_block = atoi(argv[++i]);
             else if (a == "--max-tokens" && i + 1 < argc) max_tokens = atoi(argv[++i]);
             else if (a == "--prompt" && i + 1 < argc) prompt = argv[++i];
+        }
+        if (run_selftest_ops) {
+            // Live Metal GPU vs CPU FP32 reference selftest for dipolar_e8_transformer_ops_metal
+            // Verifies op=0 (Dipolar RMSNorm+FWHT-64), op=2 (Bias+RoPE+KV), op=3 (GQA Attention),
+            // op=4 (Overflow-proof SiLU+FWHT-64), and op=6 (GPU Argmax) on synthetic tensors.
+            MetalEngine mtl; mtl.init(metal_path);
+            const uint32_t n_heads = 4, n_kv = 2, hd = 16, D = n_heads * hd, kv_dim = n_kv * hd, max_seq = 4;
+            const float eps = 1e-6f, theta = 10000.0f;
+            const uint64_t sm = DIPOLAR_FWHT64_SIGN_MASK;
+            const uint32_t slo = (uint32_t)(sm & 0xFFFFFFFFu), shi = (uint32_t)(sm >> 32u);
+
+            std::vector<float> hx(D), hw(D), hq(D), hk(kv_dim), hv(kv_dim), hbias(D + 2u * kv_dim);
+            for (uint32_t i = 0; i < D; ++i) { hx[i] = sinf((float)i * 0.23f) * 1.5f; hw[i] = 0.8f + 0.2f * cosf((float)i * 0.17f); hq[i] = cosf((float)i * 0.11f); }
+            for (uint32_t i = 0; i < kv_dim; ++i) { hk[i] = sinf((float)i * 0.31f); hv[i] = cosf((float)i * 0.19f); }
+            for (uint32_t i = 0; i < hbias.size(); ++i) hbias[i] = 0.05f * sinf((float)i * 0.07f);
+
+            // 1. CPU reference for op=0 (Dipolar RMSNorm + FWHT-64)
+            std::vector<float> ref_norm(D);
+            float ss = 0.0f; for (float v : hx) ss += v * v;
+            float ms = ss / (float)D, inv_rms = sqrtf(ms) / (ms + eps * eps);
+            for (uint32_t i = 0; i < D; ++i) ref_norm[i] = hx[i] * inv_rms * hw[i];
+            fwht_vec_forward(ref_norm.data(), D, 64u, sm);
+
+            // 2. CPU reference for op=2 + op=3 (pos=0 then pos=1 with NeoX RoPE + GQA Attention)
+            std::vector<float> ref_kc(max_seq * kv_dim, 0.0f), ref_vc(max_seq * kv_dim, 0.0f), ref_att(D, 0.0f);
+            auto cpu_rope_neox = [&](std::vector<float>& vec, uint32_t nh, uint32_t pos) {
+                uint32_t half = hd / 2u;
+                for (uint32_t h = 0; h < nh; ++h)
+                    for (uint32_t i = 0; i < half; ++i) {
+                        float ang = (float)pos / powf(theta, (float)(2u * i) / (float)hd);
+                        float c = cosf(ang), s = sinf(ang), x0 = vec[h * hd + i], x1 = vec[h * hd + i + half];
+                        vec[h * hd + i] = x0 * c - x1 * s; vec[h * hd + i + half] = x0 * s + x1 * c;
+                    }
+            };
+            std::vector<float> cq, ck, cv;
+            for (uint32_t pos = 0; pos < 2u; ++pos) {
+                cq = hq; ck = hk; cv = hv;
+                for (uint32_t i = 0; i < D; ++i) cq[i] += hbias[i];
+                for (uint32_t i = 0; i < kv_dim; ++i) { ck[i] += hbias[D + i]; cv[i] += hbias[D + kv_dim + i]; }
+                cpu_rope_neox(cq, n_heads, pos); cpu_rope_neox(ck, n_kv, pos);
+                memcpy(ref_kc.data() + pos * kv_dim, ck.data(), kv_dim * 4);
+                memcpy(ref_vc.data() + pos * kv_dim, cv.data(), kv_dim * 4);
+            }
+            for (uint32_t h = 0; h < n_heads; ++h) {
+                uint32_t kvh = h / (n_heads / n_kv);
+                float sc[2];
+                for (uint32_t t = 0; t < 2u; ++t) {
+                    float d = 0.0f; for (uint32_t i = 0; i < hd; ++i) d += cq[h * hd + i] * ref_kc[t * kv_dim + kvh * hd + i];
+                    sc[t] = d / sqrtf((float)hd);
+                }
+                float mx = std::max(sc[0], sc[1]);
+                float e0 = expf(sc[0] - mx), e1 = expf(sc[1] - mx), invs = 1.0f / (e0 + e1);
+                for (uint32_t i = 0; i < hd; ++i)
+                    ref_att[h * hd + i] = (e0 * ref_vc[0 * kv_dim + kvh * hd + i] + e1 * ref_vc[1 * kv_dim + kvh * hd + i]) * invs;
+            }
+
+            // 3. CPU reference for op=4 (Overflow-proof SiLU * Up + FWHT-64, incl. +/-80 extremes)
+            std::vector<float> hgate(D), hup(D), ref_silu(D);
+            for (uint32_t i = 0; i < D; ++i) { hgate[i] = (i == 0) ? -80.0f : ((i == 1) ? 80.0f : sinf((float)i * 0.29f) * 3.0f); hup[i] = cosf((float)i * 0.13f); }
+            for (uint32_t i = 0; i < D; ++i) {
+                float g = hgate[i], ex = expf(-fabsf(g));
+                float sig = (g >= 0.0f) ? (1.0f / (1.0f + ex)) : (ex / (1.0f + ex));
+                ref_silu[i] = (g * sig) * hup[i];
+            }
+            fwht_vec_forward(ref_silu.data(), D, 64u, sm);
+
+            // 4. Synthetic logits for op=6 (GPU Argmax -> exact index 317)
+            const uint32_t V = 512, target_idx = 317;
+            std::vector<float> hlogits(V);
+            for (uint32_t i = 0; i < V; ++i) hlogits[i] = -2.0f + sinf((float)i * 0.17f);
+            hlogits[target_idx] = 9.75f;
+
+            // Execute all ops on Metal GPU
+            id<MTLBuffer> bx = mtl.upload_f32(hx), bw = mtl.upload_f32(hw), bnorm = mtl.alloc_bytes(D * 4);
+            id<MTLBuffer> bq = mtl.alloc_bytes(D * 4), bk = mtl.alloc_bytes(kv_dim * 4), bv = mtl.alloc_bytes(kv_dim * 4);
+            id<MTLBuffer> bbias = mtl.upload_f32(hbias), bkc = mtl.alloc_bytes(max_seq * kv_dim * 4), bvc = mtl.alloc_bytes(max_seq * kv_dim * 4);
+            id<MTLBuffer> batt = mtl.alloc_bytes(D * 4), bgate = mtl.upload_f32(hgate), bup = mtl.upload_f32(hup);
+            id<MTLBuffer> blog = mtl.upload_f32(hlogits), bdm = mtl.alloc_bytes(64), bu32 = mtl.alloc_bytes(16);
+
+            auto run_one = [&](auto fn) {
+                id<MTLCommandBuffer> cb = [mtl.queue commandBuffer];
+                id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+                fn(enc);
+                [enc endEncoding]; [cb commit]; [cb waitUntilCompleted];
+            };
+            run_one([&](id<MTLComputeCommandEncoder> enc) {
+                mtl.encode_ops(enc, bx, bw, bnorm, bdm, bdm, bdm, bu32, MetalOpsPush{0u, D, 64u, 0u, 0u, eps, slo, shi}, 1u);
+                mtl.encode_ops(enc, bgate, bup, bdm, bdm, bdm, bdm, bu32, MetalOpsPush{4u, D, 64u, 0u, 0u, 0.0f, slo, shi}, 1u);
+                mtl.encode_ops(enc, blog, bdm, bdm, bdm, bdm, bdm, bu32, MetalOpsPush{6u, V, 0u, 0u, 0u, 0.0f, 0u, 0u}, 1u);
+            });
+            for (uint32_t pos = 0; pos < 2u; ++pos) {
+                memcpy(bq.contents, hq.data(), D * 4);
+                memcpy(bk.contents, hk.data(), kv_dim * 4);
+                memcpy(bv.contents, hv.data(), kv_dim * 4);
+                run_one([&](id<MTLComputeCommandEncoder> enc) {
+                    mtl.encode_ops(enc, bq, bk, bv, bkc, bvc, bbias, bu32, MetalOpsPush{2u, n_heads, n_kv, hd, pos, theta, 3u, 0u}, 1u);
+                    if (pos == 1u)
+                        mtl.encode_ops(enc, bq, bkc, bvc, batt, bdm, bdm, bu32, MetalOpsPush{3u, n_heads, n_kv, hd, pos, 0.0f, 0u, 0u}, n_heads);
+                });
+            }
+
+            auto max_diff = [](const float* a, const float* b, uint32_t n, int& nf) {
+                float md = 0.0f;
+                for (uint32_t i = 0; i < n; ++i) { if (!std::isfinite(a[i])) nf++; md = std::max(md, fabsf(a[i] - b[i])); }
+                return md;
+            };
+            int nf = 0;
+            float err_norm = max_diff((const float*)bnorm.contents, ref_norm.data(), D, nf);
+            float err_att  = max_diff((const float*)batt.contents,  ref_att.data(),  D, nf);
+            float err_silu = max_diff((const float*)bgate.contents, ref_silu.data(), D, nf);
+            uint32_t got_idx = ((const uint32_t*)bu32.contents)[0];
+            nf += (int)((const uint32_t*)bu32.contents)[1];
+            printf("[Metal Selftest-Ops] %s | RMSNorm+FWHT=%.2e | RoPE+GQA=%.2e | SiLU+FWHT=%.2e | Argmax=%u (exp %u) | NaN=%d\n",
+                   mtl.gpu_name.c_str(), err_norm, err_att, err_silu, got_idx, target_idx, nf);
+            if (nf != 0 || err_norm > 1e-4f || err_att > 1e-4f || err_silu > 1e-4f || got_idx != target_idx) {
+                fprintf(stderr, "[Metal Selftest-Ops] FAIL!\n"); return 1;
+            }
+            printf("[Metal Selftest-Ops] PASS: All Metal GPU-Resident Transformer ops match CPU FP32 reference!\n");
+            if (!run_selftest) return 0;
         }
         if (run_selftest) {
             // Live Metal GPU vs CPU FP32 reference selftest (64x128, 4-bit & 3-bit, FWHT-64, 0 NaN)

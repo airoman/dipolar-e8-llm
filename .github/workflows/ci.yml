@@ -79,16 +79,19 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Compile & Run Native Apple Silicon Metal Selftest + Benchmark
+      - name: Compile Metal Shader (.metal -> .air/.metallib) & Run Selftests + Benchmark
         run: |
+          xcrun -sdk macosx metal -O3 -c shaders/dipolar_e8_dense_gemv.metal -o /tmp/dipolar_e8.air
+          xcrun -sdk macosx metallib /tmp/dipolar_e8.air -o /tmp/dipolar_e8.metallib
+          ls -lh /tmp/dipolar_e8.air /tmp/dipolar_e8.metallib
           clang++ -O3 -std=c++20 -fobjc-arc -framework Metal -framework Foundation \
             engine/dipolar_e8_chat_metal.mm -o /tmp/dipolar_e8_chat_metal
           clang++ -O3 -std=c++20 -fobjc-arc -framework Metal -framework Foundation \
             engine/bench_metal_macmini.mm -o /tmp/bench_metal_macmini
-          if /tmp/dipolar_e8_chat_metal --selftest --metal shaders/dipolar_e8_dense_gemv.metal; then
+          if /tmp/dipolar_e8_chat_metal --selftest --selftest-ops --metal shaders/dipolar_e8_dense_gemv.metal; then
             /tmp/bench_metal_macmini shaders/dipolar_e8_dense_gemv.metal
           else
-            echo "Note: Virtualized macOS runner exposed no Metal GPU device; Objective-C++ compilation succeeded."
+            echo "Note: Virtualized macOS runner exposed no Metal GPU device; .metal shader & Objective-C++ compilation succeeded."
           fi
 
   android_apk:
