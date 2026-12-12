@@ -83,7 +83,7 @@ Or open [`demo/can_my_device_run_this_llm.html`](demo/can_my_device_run_this_llm
 *(You can run `dipolar-llm <cmd>` after `pip install -e .`, or `python dipolar_llm.py <cmd>` without installing.)*
 
 ```bash
-# [Windows / Linux — Vulkan 1.4] Live end-to-end Dense E8 chat on your GPU:
+# [Windows / Linux — Vulkan 1.1+] Live 1-Submit/Token GPU-Resident Dense E8 + FWHT-64 chat on your GPU:
 dipolar-llm chat --gpu 0 --bits 4 --prompt "Explain how Vulkan compute runs local LLMs."   # Discrete GPU (RTX / RX)
 dipolar-llm chat --gpu 1 --bits 4 --prompt "Explain how Vulkan compute runs local LLMs."   # Integrated AMD/Intel iGPU
 dipolar-llm chat --gpu 1 --bits 3                                                          # 3.625 bpw (230.0 MB VRAM incl. E8 LM-head)
@@ -133,7 +133,7 @@ Unlike CUDA-only quantizers (`QuIP#`, `QTIP`, `Marlin`, `AWQ`, `ExLlamaV2`), Dip
 | **NVIDIA RTX 5060 Ti** | **1-Submit/Tok Dense $`E_8`$ `4.625 bpw` + `FWHT-64`** | **`272.61 MB`** *(incl. E8 LM-head)* | **`129.0 tok/s`** | **`214–325.43 tok/s`** *(214 on 47-tok bursts; 325.43 on 64-tok greedy; 6.7×–9.5× vs v1.0)* | Fluent English (`0 NaN`) |
 | **NVIDIA RTX 5060 Ti** | **1-Submit/Tok Dense $`E_8`$ `3.625 bpw` + `FWHT-64`** | **`229.96 MB`** *(incl. E8 LM-head)* | **`122.8 tok/s`** | **`169.68 tok/s`** | Fluent on short prompts; degraded on complex reasoning (`PPL 75`, `0 NaN`) |
 | **AMD Radeon iGPU** (2-CU integrated) | **1-Submit/Tok Dense $`E_8`$ `4.625 bpw` + `FWHT-64`** | **`272.61 MB`** *(incl. E8 LM-head)* | **`29.5 tok/s`** | **`23.99 tok/s`** | **Identical greedy output** to RTX 5060 Ti (`0 NaN`) |
-| **AMD Radeon iGPU** (2-CU integrated) | **Dense $`E_8`$ `3.625 bpw` + `FWHT-64`** | **`154.63 MB`** | `16.3 tok/s` | **`16.28 tok/s`** | Fluent on short prompts; degraded on complex reasoning (`PPL 75`, `0 NaN`) |
+| **AMD Radeon iGPU** (2-CU integrated) | **Legacy Dense $`E_8`$ `3.625 bpw` + `FWHT-64`** | **`154.63 MB`** *(legacy, excl. LM-head)* | `16.3 tok/s` | **`16.28 tok/s`** | Fluent on short prompts; degraded on complex reasoning (`PPL 75`, `0 NaN`) |
 | **Android Phone — Snapdragon 680 (`Adreno 610`, 2021 budget 4G)** | **Native `≈1.4 MB` Android APK (`android/`, Vulkan 1.1+, 1-Submit/Tok)** | **`74.3 MB`** (`SmolLM2-135M`) / **`272.6 MB`** (`Qwen2.5-0.5B`) | **`10.4 tok/s`** / `3.6 tok/s` | **`7.74 tok/s`** (`SmolLM2-135M`) / **`2.83 tok/s`** (`Qwen2.5-0.5B`) | **Verified live on physical Honor ALT-LX3 (`0 NaN`, clean EOS)** |
 
 ### Exact 24-Layer Full-Model Perplexity on 2,257 Tokens (2,252 Evaluated Predictions) — Including Real Mainline `llama.cpp` External Baselines ([`qwen25_full_model_perplexity.csv`](benchmarks/results/qwen25_full_model_perplexity.csv), [`qwen25_llamacpp_external_ppl.csv`](benchmarks/results/qwen25_llamacpp_external_ppl.csv))
