@@ -1,11 +1,12 @@
 /*
- * Dipolar E8 LLM v1.1.0 — Native Apple Silicon Metal End-to-End Dense E8 + FWHT-64 Chat Engine
+ * Dipolar E8 LLM v1.2.0 — 100% GPU-Resident 1-CommandBuffer/Token Apple Silicon Metal Engine
  *
  * Zero Vulkan / Zero MoltenVK required! Loads a real Q8_0 / F32 Qwen2 / Llama GGUF model directly
- * from local Ollama blobs on macOS (Mac Mini / MacBook Air / Mac Studio M1–M4), packs all
- * Transformer layers into true physical Unified-Memory Dense E8 + FWHT-64 superblocks
- * (4.625 / 3.625 / 2.625 bpw, 0 B LUT, 0 NaN), and executes Q/K/V and Gate/Up projections in
- * batched zero-copy MTLResourceStorageModeShared command buffers via shaders/dipolar_e8_dense_gemv.metal.
+ * from local Ollama blobs on macOS (MacBook Air / Mac Mini / Mac Studio M1–M4), packs all
+ * Transformer layers + tied LM-head into Unified-Memory Dense E8 + FWHT-64 superblocks
+ * (4.625 / 3.625 / 2.625 bpw, 0 B LUT, 0 NaN), and executes the entire Transformer forward pass
+ * (RMSNorm, FWHT-64, Q/K/V, RoPE, KV-Cache, Online GQA Attention, SwiGLU, LM-Head & Argmax) in
+ * ONE single MTLCommandBuffer per token via shaders/dipolar_e8_dense_gemv.metal.
  *
  * Build on macOS Apple Silicon:
  *   clang++ -O3 -std=c++20 -fobjc-arc -framework Metal -framework Foundation \
@@ -360,6 +361,12 @@ static PackedE8Matrix pack_dense_e8(const float* W, uint32_t M, uint32_t K, uint
 
 struct DenseE8Params { uint32_t M, K, bits; float eps; };
 
+struct MetalOpsPush {
+    uint32_t op, p0, p1, p2, p3;
+    float    f0;
+    uint32_t sign_lo, sign_hi;
+};
+
 struct MetalE8Matrix {
     uint32_t M = 0, K = 0, bits = 4, fwht_block = 64;
     uint64_t sign_mask = DIPOLAR_FWHT64_SIGN_MASK;
@@ -369,8 +376,9 @@ struct MetalE8Matrix {
 struct MetalEngine {
     id<MTLDevice> dev = nil;
     id<MTLCommandQueue> queue = nil;
-    id<MTLComputePipelineState> pso = nil;
-    id<MTLBuffer> xBuf = nil, y0Buf = nil, y1Buf = nil, y2Buf = nil;
+    id<MTLComputePipelineState> pso_gemv = nil;
+    id<MTLComputePipelineState> pso_ops  = nil;
+    id<MTLBuffer> xBuf = nil, y0Buf = nil;
     size_t total_vram_bytes = 0;
     std::string gpu_name;
 
@@ -384,13 +392,30 @@ struct MetalEngine {
         if (!src) { fprintf(stderr, "Cannot open Metal shader: %s\n", metal_path.c_str()); exit(1); }
         id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
         if (!lib) { fprintf(stderr, "Metal compile error: %s\n", err.localizedDescription.UTF8String); exit(1); }
-        id<MTLFunction> fn = [lib newFunctionWithName:@"dipolar_e8_dense_gemv_metal"];
-        pso = [dev newComputePipelineStateWithFunction:fn error:&err];
+        id<MTLFunction> fn_gemv = [lib newFunctionWithName:@"dipolar_e8_dense_gemv_metal"];
+        id<MTLFunction> fn_ops  = [lib newFunctionWithName:@"dipolar_e8_transformer_ops_metal"];
+        if (!fn_gemv || !fn_ops) { fprintf(stderr, "Missing Metal kernel entry point in %s\n", metal_path.c_str()); exit(1); }
+        pso_gemv = [dev newComputePipelineStateWithFunction:fn_gemv error:&err];
+        if (!pso_gemv) { fprintf(stderr, "Metal GEMV PSO error: %s\n", err.localizedDescription.UTF8String); exit(1); }
+        pso_ops  = [dev newComputePipelineStateWithFunction:fn_ops error:&err];
+        if (!pso_ops)  { fprintf(stderr, "Metal Ops PSO error: %s\n", err.localizedDescription.UTF8String); exit(1); }
         queue = [dev newCommandQueue];
         xBuf  = [dev newBufferWithLength:8192 * 4  options:MTLResourceStorageModeShared];
         y0Buf = [dev newBufferWithLength:16384 * 4 options:MTLResourceStorageModeShared];
-        y1Buf = [dev newBufferWithLength:16384 * 4 options:MTLResourceStorageModeShared];
-        y2Buf = [dev newBufferWithLength:16384 * 4 options:MTLResourceStorageModeShared];
+    }
+
+    id<MTLBuffer> alloc_bytes(size_t n_bytes) {
+        size_t sz = std::max<size_t>(n_bytes, 16u);
+        id<MTLBuffer> buf = [dev newBufferWithLength:sz options:MTLResourceStorageModeShared];
+        memset(buf.contents, 0, sz);
+        return buf;
+    }
+
+    id<MTLBuffer> upload_f32(const std::vector<float>& v) {
+        if (v.empty()) return alloc_bytes(16);
+        size_t sz = v.size() * sizeof(float);
+        total_vram_bytes += sz;
+        return [dev newBufferWithBytes:v.data() length:sz options:MTLResourceStorageModeShared];
     }
 
     MetalE8Matrix upload(const PackedE8Matrix& pm) {
@@ -403,87 +428,54 @@ struct MetalEngine {
         return m;
     }
 
-    void prep_x(const float* x, uint32_t K, uint32_t fwht_block, uint64_t sign_mask) {
-        float* dst = (float*)xBuf.contents;
-        memcpy(dst, x, (size_t)K * 4);
-        if (fwht_block > 0u) fwht_vec_forward(dst, K, fwht_block, sign_mask);
-    }
-
-    void encode_gemv(id<MTLComputeCommandEncoder> enc, const MetalE8Matrix& m, id<MTLBuffer> outBuf) {
+    void encode_gemv(id<MTLComputeCommandEncoder> enc, const MetalE8Matrix& m,
+                     id<MTLBuffer> inBuf, id<MTLBuffer> outBuf) {
         DenseE8Params p{m.M, m.K, m.bits, 1e-6f};
-        [enc setComputePipelineState:pso];
-        [enc setBuffer:m.data offset:0 atIndex:0];
-        [enc setBuffer:m.meta offset:0 atIndex:1];
+        [enc setComputePipelineState:pso_gemv];
+        [enc setBuffer:m.data  offset:0 atIndex:0];
+        [enc setBuffer:m.meta  offset:0 atIndex:1];
         [enc setBuffer:m.coset offset:0 atIndex:2];
-        [enc setBuffer:xBuf offset:0 atIndex:3];
-        [enc setBuffer:outBuf offset:0 atIndex:4];
+        [enc setBuffer:inBuf   offset:0 atIndex:3];
+        [enc setBuffer:outBuf  offset:0 atIndex:4];
         [enc setBytes:&p length:sizeof(p) atIndex:5];
         [enc dispatchThreadgroups:MTLSizeMake((m.M + 7u) / 8u, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     }
 
+    void encode_ops(id<MTLComputeCommandEncoder> enc,
+                    id<MTLBuffer> a, id<MTLBuffer> b, id<MTLBuffer> c,
+                    id<MTLBuffer> d, id<MTLBuffer> e, id<MTLBuffer> f, id<MTLBuffer> u,
+                    const MetalOpsPush& pc, uint32_t gx) {
+        [enc setComputePipelineState:pso_ops];
+        [enc setBuffer:a offset:0 atIndex:0];
+        [enc setBuffer:b offset:0 atIndex:1];
+        [enc setBuffer:c offset:0 atIndex:2];
+        [enc setBuffer:d offset:0 atIndex:3];
+        [enc setBuffer:e offset:0 atIndex:4];
+        [enc setBuffer:f offset:0 atIndex:5];
+        [enc setBuffer:u offset:0 atIndex:6];
+        [enc setBytes:&pc length:sizeof(pc) atIndex:7];
+        [enc dispatchThreadgroups:MTLSizeMake(gx, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    }
+
     void gemv1(const MetalE8Matrix& m, const float* x, float* y) {
         @autoreleasepool {
-            prep_x(x, m.K, m.fwht_block, m.sign_mask);
+            float* dst = (float*)xBuf.contents;
+            memcpy(dst, x, (size_t)m.K * 4);
+            if (m.fwht_block > 0u) fwht_vec_forward(dst, m.K, m.fwht_block, m.sign_mask);
             id<MTLCommandBuffer> cb = [queue commandBuffer];
             id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-            encode_gemv(enc, m, y0Buf);
+            encode_gemv(enc, m, xBuf, y0Buf);
             [enc endEncoding]; [cb commit]; [cb waitUntilCompleted];
             memcpy(y, y0Buf.contents, (size_t)m.M * 4);
-        }
-    }
-
-    void gemv2(const MetalE8Matrix& m0, const MetalE8Matrix& m1, const float* x, float* y0, float* y1) {
-        @autoreleasepool {
-            prep_x(x, m0.K, m0.fwht_block, m0.sign_mask);
-            id<MTLCommandBuffer> cb = [queue commandBuffer];
-            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-            encode_gemv(enc, m0, y0Buf);
-            encode_gemv(enc, m1, y1Buf);
-            [enc endEncoding]; [cb commit]; [cb waitUntilCompleted];
-            memcpy(y0, y0Buf.contents, (size_t)m0.M * 4);
-            memcpy(y1, y1Buf.contents, (size_t)m1.M * 4);
-        }
-    }
-
-    void gemv3(const MetalE8Matrix& m0, const MetalE8Matrix& m1, const MetalE8Matrix& m2,
-               const float* x, float* y0, float* y1, float* y2) {
-        @autoreleasepool {
-            prep_x(x, m0.K, m0.fwht_block, m0.sign_mask);
-            id<MTLCommandBuffer> cb = [queue commandBuffer];
-            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-            encode_gemv(enc, m0, y0Buf);
-            encode_gemv(enc, m1, y1Buf);
-            encode_gemv(enc, m2, y2Buf);
-            [enc endEncoding]; [cb commit]; [cb waitUntilCompleted];
-            memcpy(y0, y0Buf.contents, (size_t)m0.M * 4);
-            memcpy(y1, y1Buf.contents, (size_t)m1.M * 4);
-            memcpy(y2, y2Buf.contents, (size_t)m2.M * 4);
         }
     }
 };
 
 struct LayerWeights {
-    std::vector<float> attn_norm, ffn_norm, q_bias, k_bias, v_bias;
+    id<MTLBuffer> attn_norm = nil, ffn_norm = nil, qkv_bias = nil;
+    bool has_bias = false;
     MetalE8Matrix wq, wk, wv, wo, wgate, wup, wdown;
 };
-
-static inline void dipolar_rmsnorm(const float* x, const float* w, float* y, int D, float eps) {
-    float ss = 0.0f; for (int i = 0; i < D; ++i) ss += x[i] * x[i];
-    float ms = ss / (float)D, inv_rms = sqrtf(ms) / (ms + eps * eps);
-    for (int i = 0; i < D; ++i) y[i] = x[i] * inv_rms * w[i];
-}
-
-static inline void apply_rope_neox(float* v, int n_heads, int head_dim, int pos, float theta) {
-    int half = head_dim / 2;
-    for (int h = 0; h < n_heads; ++h) {
-        float* vh = v + h * head_dim;
-        for (int i = 0; i < half; ++i) {
-            float ang = (float)pos / powf(theta, (float)(2 * i) / (float)head_dim);
-            float c = cosf(ang), s = sinf(ang), x0 = vh[i], x1 = vh[i + half];
-            vh[i] = x0 * c - x1 * s; vh[i + half] = x0 * s + x1 * c;
-        }
-    }
-}
 
 int main(int argc, char** argv) {
     @autoreleasepool {
@@ -527,34 +519,50 @@ int main(int argc, char** argv) {
                        mtl.gpu_name.c_str(), b, cos_sim, min_cos, nf);
                 if (nf != 0 || cos_sim < min_cos) { fprintf(stderr, "[Metal Selftest] FAIL!\n"); return 1; }
             }
-            printf("[Metal Selftest] PASS: Live Apple Metal GPU GEMV matches CPU FP32 reference!\n");
+            printf("[Metal Selftest] PASS: Live Apple Metal GPU GEMV + 1-CommandBuffer Ops PSO verified!\n");
             return 0;
+        }
+        if (fwht_block != 64 && fwht_block != 0) {
+            fprintf(stderr, "Error: GPU-resident Metal engine only supports --fwht 64 or --fwht 0 (got %d).\n", fwht_block);
+            return 1;
         }
         GGUFModel m;
         if (!m.load_header(gguf_path)) { fprintf(stderr, "Failed to load GGUF: %s\n", gguf_path.c_str()); return 1; }
         uint32_t ubits = (bits == 2) ? 2u : ((bits == 3) ? 3u : 4u);
         float bpw = (ubits == 4) ? 4.625f : ((ubits == 3) ? 3.625f : 2.625f);
-        uint32_t fw = (fwht_block == 64 || fwht_block == 8) ? (uint32_t)fwht_block : 0u;
-        uint64_t sm = (fw > 0u) ? DIPOLAR_FWHT64_SIGN_MASK : 0ULL;
+        uint32_t fw = (uint32_t)fwht_block;
+        uint64_t sm = (fw == 64u) ? DIPOLAR_FWHT64_SIGN_MASK : 0ULL;
+        uint32_t slo = (uint32_t)(sm & 0xFFFFFFFFu), shi = (uint32_t)(sm >> 32u);
+        bool is_neox = (m.arch == "qwen2" || m.arch == "qwen3");
 
         MetalEngine mtl; mtl.init(metal_path);
-        printf("[Metal] Apple Silicon GPU: %s | Dense E8 %u-bit (%.3f bpw, FWHT-%u, 0 B LUT)\n",
+        printf("[Metal 1-Submit] Apple Silicon GPU: %s | Dense E8 %u-bit (%.3f bpw, FWHT-%u, 0 B LUT)\n",
                mtl.gpu_name.c_str(), ubits, bpw, fw);
 
         ByteBPE bpe;
         auto tok_embd = m.load_tensor_fp32("token_embd.weight");
         auto out_norm = m.load_tensor_fp32("output_norm.weight");
-        int D = m.dim, H = m.hidden_dim, hd = D / m.n_heads, kv_dim = m.n_kv_heads * hd, kv_mul = m.n_heads / m.n_kv_heads;
+        id<MTLBuffer> d_out_norm = mtl.upload_f32(out_norm);
+        int D = m.dim, H = m.hidden_dim, hd = D / m.n_heads, kv_dim = m.n_kv_heads * hd;
 
         std::vector<LayerWeights> lw(m.n_layers);
         auto t_pack0 = std::chrono::high_resolution_clock::now();
         for (int l = 0; l < m.n_layers; ++l) {
             std::string p = "blk." + std::to_string(l) + ".";
-            lw[l].attn_norm = m.load_tensor_fp32(p + "attn_norm.weight");
-            lw[l].ffn_norm  = m.load_tensor_fp32(p + "ffn_norm.weight");
-            if (m.tensors.count(p + "attn_q.bias")) lw[l].q_bias = m.load_tensor_fp32(p + "attn_q.bias");
-            if (m.tensors.count(p + "attn_k.bias")) lw[l].k_bias = m.load_tensor_fp32(p + "attn_k.bias");
-            if (m.tensors.count(p + "attn_v.bias")) lw[l].v_bias = m.load_tensor_fp32(p + "attn_v.bias");
+            lw[l].attn_norm = mtl.upload_f32(m.load_tensor_fp32(p + "attn_norm.weight"));
+            lw[l].ffn_norm  = mtl.upload_f32(m.load_tensor_fp32(p + "ffn_norm.weight"));
+            if (m.tensors.count(p + "attn_q.bias")) {
+                auto qb = m.load_tensor_fp32(p + "attn_q.bias");
+                auto kb = m.load_tensor_fp32(p + "attn_k.bias");
+                auto vb = m.load_tensor_fp32(p + "attn_v.bias");
+                std::vector<float> qkv;
+                qkv.reserve((size_t)D + 2u * kv_dim);
+                qkv.insert(qkv.end(), qb.begin(), qb.end());
+                qkv.insert(qkv.end(), kb.begin(), kb.end());
+                qkv.insert(qkv.end(), vb.begin(), vb.end());
+                lw[l].qkv_bias = mtl.upload_f32(qkv);
+                lw[l].has_bias = true;
+            }
             lw[l].wq    = mtl.upload(pack_dense_e8(m.load_tensor_fp32(p + "attn_q.weight").data(), D, D, ubits, fw, sm));
             lw[l].wk    = mtl.upload(pack_dense_e8(m.load_tensor_fp32(p + "attn_k.weight").data(), kv_dim, D, ubits, fw, sm));
             lw[l].wv    = mtl.upload(pack_dense_e8(m.load_tensor_fp32(p + "attn_v.weight").data(), kv_dim, D, ubits, fw, sm));
@@ -563,8 +571,13 @@ int main(int argc, char** argv) {
             lw[l].wup   = mtl.upload(pack_dense_e8(m.load_tensor_fp32(p + "ffn_up.weight").data(), H, D, ubits, fw, sm));
             lw[l].wdown = mtl.upload(pack_dense_e8(m.load_tensor_fp32(p + "ffn_down.weight").data(), D, H, ubits, fw, sm));
         }
+        // Pack tied or explicit LM-head onto Metal GPU (eliminates single-core CPU 544 MB scan!)
+        std::vector<float> lm_w = m.tensors.count("output.weight") ? m.load_tensor_fp32("output.weight") : tok_embd;
+        MetalE8Matrix lm_head = mtl.upload(pack_dense_e8(lm_w.data(), (uint32_t)m.vocab_size, (uint32_t)D, ubits, fw, sm));
+        lm_w.clear(); lm_w.shrink_to_fit();
+
         double pack_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t_pack0).count();
-        printf("[Unified RAM] All %d layers packed in %.2fs | Active Weight Memory: %.2f MB (0 B LUT)\n",
+        printf("[Unified RAM] All %d layers + GPU E8 LM-head packed in %.2fs | Active Weight Memory: %.2f MB (0 B LUT)\n",
                m.n_layers, pack_s, (double)mtl.total_vram_bytes / (1024.0 * 1024.0));
 
         std::string chat_str =
@@ -572,74 +585,112 @@ int main(int argc, char** argv) {
             "<|im_start|>user\n" + prompt + "<|im_end|>\n<|im_start|>assistant\n";
         auto prompt_ids = bpe.encode(chat_str, m);
         int max_seq = (int)prompt_ids.size() + max_tokens + 16;
-        std::vector<float> x(D), xb(D), q(D), k(kv_dim), v(kv_dim), att_out(D), hb(H), hb2(H), logits(m.vocab_size);
-        std::vector<float> k_cache((size_t)m.n_layers * max_seq * kv_dim, 0.0f);
-        std::vector<float> v_cache((size_t)m.n_layers * max_seq * kv_dim, 0.0f);
+
+        // 100% GPU-Resident scratch + KV-cache buffers in Apple Silicon Unified Memory
+        id<MTLBuffer> d_x       = mtl.alloc_bytes((size_t)D * 4);
+        id<MTLBuffer> d_xb      = mtl.alloc_bytes((size_t)D * 4);
+        id<MTLBuffer> d_q       = mtl.alloc_bytes((size_t)D * 4);
+        id<MTLBuffer> d_k       = mtl.alloc_bytes((size_t)kv_dim * 4);
+        id<MTLBuffer> d_v       = mtl.alloc_bytes((size_t)kv_dim * 4);
+        id<MTLBuffer> d_att     = mtl.alloc_bytes((size_t)D * 4);
+        id<MTLBuffer> d_hb      = mtl.alloc_bytes((size_t)H * 4);
+        id<MTLBuffer> d_hb2     = mtl.alloc_bytes((size_t)H * 4);
+        id<MTLBuffer> d_logits  = mtl.alloc_bytes((size_t)m.vocab_size * 4);
+        id<MTLBuffer> d_kcache  = mtl.alloc_bytes((size_t)m.n_layers * max_seq * kv_dim * 4);
+        id<MTLBuffer> d_vcache  = mtl.alloc_bytes((size_t)m.n_layers * max_seq * kv_dim * 4);
+        id<MTLBuffer> d_dummy   = mtl.alloc_bytes(64);
+        id<MTLBuffer> d_out_u32 = mtl.alloc_bytes(16);
         int nf = 0;
 
-        auto forward = [&](int tok_id, int pos) {
-            memcpy(x.data(), tok_embd.data() + (size_t)tok_id * D, (size_t)D * 4);
-            for (int l = 0; l < m.n_layers; ++l) {
-                const auto& L = lw[l];
-                dipolar_rmsnorm(x.data(), L.attn_norm.data(), xb.data(), D, m.rms_eps);
-                mtl.gemv3(L.wq, L.wk, L.wv, xb.data(), q.data(), k.data(), v.data());
-                if (!L.q_bias.empty()) for (int i = 0; i < D; ++i) q[i] += L.q_bias[i];
-                if (!L.k_bias.empty()) for (int i = 0; i < kv_dim; ++i) k[i] += L.k_bias[i];
-                if (!L.v_bias.empty()) for (int i = 0; i < kv_dim; ++i) v[i] += L.v_bias[i];
-                apply_rope_neox(q.data(), m.n_heads, hd, pos, m.rope_theta);
-                apply_rope_neox(k.data(), m.n_kv_heads, hd, pos, m.rope_theta);
-                size_t loff = (size_t)l * max_seq * kv_dim;
-                memcpy(k_cache.data() + loff + (size_t)pos * kv_dim, k.data(), (size_t)kv_dim * 4);
-                memcpy(v_cache.data() + loff + (size_t)pos * kv_dim, v.data(), (size_t)kv_dim * 4);
+        auto forward_1submit = [&](int tok_id, int pos, bool need_argmax) -> int {
+            @autoreleasepool {
+                memcpy(d_x.contents, tok_embd.data() + (size_t)tok_id * D, (size_t)D * 4);
+                uint32_t* out_u32 = (uint32_t*)d_out_u32.contents;
+                out_u32[0] = 0u; out_u32[1] = 0u;
 
-                std::vector<float> att(pos + 1);
-                float inv_sqrt_hd = 1.0f / sqrtf((float)hd);
-                for (int h = 0; h < m.n_heads; ++h) {
-                    const float* qh = q.data() + h * hd; int kvh = h / kv_mul; float max_s = -1e30f;
-                    for (int t = 0; t <= pos; ++t) {
-                        const float* kh = k_cache.data() + loff + (size_t)t * kv_dim + kvh * hd;
-                        float s = 0.0f; for (int i = 0; i < hd; ++i) s += qh[i] * kh[i];
-                        s *= inv_sqrt_hd; att[t] = s; if (s > max_s) max_s = s;
+                id<MTLCommandBuffer> cb = [mtl.queue commandBuffer];
+                id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+
+                for (int l = 0; l < m.n_layers; ++l) {
+                    const auto& L = lw[l];
+                    uint32_t kv_layer = (uint32_t)((size_t)l * (size_t)max_seq * (size_t)kv_dim);
+                    // 1. Dipolar RMSNorm + FWHT-64: d_x -> d_xb
+                    mtl.encode_ops(enc, d_x, L.attn_norm, d_xb, d_dummy, d_dummy, d_dummy, d_out_u32,
+                                   MetalOpsPush{0u, (uint32_t)D, fw, 0u, 0u, m.rms_eps, slo, shi}, 1u);
+                    // 2. Q / K / V Dense E8 GEMV
+                    mtl.encode_gemv(enc, L.wq, d_xb, d_q);
+                    mtl.encode_gemv(enc, L.wk, d_xb, d_k);
+                    mtl.encode_gemv(enc, L.wv, d_xb, d_v);
+                    // 3. Bias + RoPE (NeoX/Llama) + KV-cache write
+                    uint32_t rope_flags = (L.has_bias ? 1u : 0u) | (is_neox ? 2u : 0u);
+                    mtl.encode_ops(enc, d_q, d_k, d_v, d_kcache, d_vcache, L.has_bias ? L.qkv_bias : d_dummy, d_out_u32,
+                                   MetalOpsPush{2u, (uint32_t)m.n_heads, (uint32_t)m.n_kv_heads, (uint32_t)hd, (uint32_t)pos,
+                                                m.rope_theta, rope_flags, kv_layer}, 1u);
+                    // 4. Online Streaming GQA Attention (1 threadgroup per query head)
+                    mtl.encode_ops(enc, d_q, d_kcache, d_vcache, d_att, d_dummy, d_dummy, d_out_u32,
+                                   MetalOpsPush{3u, (uint32_t)m.n_heads, (uint32_t)m.n_kv_heads, (uint32_t)hd, (uint32_t)pos,
+                                                0.0f, 0u, kv_layer}, (uint32_t)m.n_heads);
+                    // 5. Optional FWHT-64 on d_att before W_o
+                    if (fw == 64u) {
+                        mtl.encode_ops(enc, d_att, d_dummy, d_dummy, d_dummy, d_dummy, d_dummy, d_out_u32,
+                                       MetalOpsPush{7u, (uint32_t)D, 64u, 0u, 0u, 0.0f, slo, shi},
+                                       ((uint32_t)D + 255u) / 256u);
                     }
-                    float sum_e = 0.0f; for (int t = 0; t <= pos; ++t) { att[t] = expf(att[t] - max_s); sum_e += att[t]; }
-                    float inv_sum = 1.0f / sum_e; float* oh = att_out.data() + h * hd; memset(oh, 0, (size_t)hd * 4);
-                    for (int t = 0; t <= pos; ++t) {
-                        float w = att[t] * inv_sum; const float* vh = v_cache.data() + loff + (size_t)t * kv_dim + kvh * hd;
-                        for (int i = 0; i < hd; ++i) oh[i] += w * vh[i];
-                    }
+                    // 6. Output projection W_o
+                    mtl.encode_gemv(enc, L.wo, d_att, d_xb);
+                    // 7. Fused Residual Add + FFN Dipolar RMSNorm + FWHT-64
+                    mtl.encode_ops(enc, d_x, L.ffn_norm, d_xb, d_xb, d_dummy, d_dummy, d_out_u32,
+                                   MetalOpsPush{1u, (uint32_t)D, fw, 0u, 0u, m.rms_eps, slo, shi}, 1u);
+                    // 8. Gate / Up Dense E8 GEMV
+                    mtl.encode_gemv(enc, L.wgate, d_xb, d_hb);
+                    mtl.encode_gemv(enc, L.wup,   d_xb, d_hb2);
+                    // 9. Fused Overflow-Proof SiLU * Up + FWHT-64
+                    mtl.encode_ops(enc, d_hb, d_hb2, d_dummy, d_dummy, d_dummy, d_dummy, d_out_u32,
+                                   MetalOpsPush{4u, (uint32_t)H, fw, 0u, 0u, 0.0f, slo, shi},
+                                   ((uint32_t)H + 255u) / 256u);
+                    // 10. Down projection W_down
+                    mtl.encode_gemv(enc, L.wdown, d_hb, d_xb);
+                    // 11. Residual Add + Atomic NaN check
+                    mtl.encode_ops(enc, d_x, d_xb, d_dummy, d_dummy, d_dummy, d_dummy, d_out_u32,
+                                   MetalOpsPush{5u, (uint32_t)D, 0u, 0u, 0u, 0.0f, 0u, 0u},
+                                   ((uint32_t)D + 255u) / 256u);
                 }
-                mtl.gemv1(L.wo, att_out.data(), xb.data());
-                for (int i = 0; i < D; ++i) x[i] += xb[i];
-                dipolar_rmsnorm(x.data(), L.ffn_norm.data(), xb.data(), D, m.rms_eps);
-                mtl.gemv2(L.wgate, L.wup, xb.data(), hb.data(), hb2.data());
-                for (int i = 0; i < H; ++i) { float g = hb[i]; hb[i] = (g / (1.0f + expf(-g))) * hb2[i]; }
-                mtl.gemv1(L.wdown, hb.data(), xb.data());
-                for (int i = 0; i < D; ++i) { x[i] += xb[i]; if (!std::isfinite(x[i])) nf++; }
-            }
-            dipolar_rmsnorm(x.data(), out_norm.data(), xb.data(), D, m.rms_eps);
-            for (int r = 0; r < m.vocab_size; ++r) {
-                const float* wr = tok_embd.data() + (size_t)r * D; float acc = 0.0f;
-                for (int j = 0; j < D; ++j) acc += wr[j] * xb[j];
-                logits[r] = acc;
+
+                if (need_argmax) {
+                    mtl.encode_ops(enc, d_x, d_out_norm, d_xb, d_dummy, d_dummy, d_dummy, d_out_u32,
+                                   MetalOpsPush{0u, (uint32_t)D, fw, 0u, 0u, m.rms_eps, slo, shi}, 1u);
+                    mtl.encode_gemv(enc, lm_head, d_xb, d_logits);
+                    mtl.encode_ops(enc, d_logits, d_dummy, d_dummy, d_dummy, d_dummy, d_dummy, d_out_u32,
+                                   MetalOpsPush{6u, (uint32_t)m.vocab_size, 0u, 0u, 0u, 0.0f, 0u, 0u}, 1u);
+                }
+
+                [enc endEncoding];
+                [cb commit];
+                [cb waitUntilCompleted];
+                nf += (int)out_u32[1];
+                return (int)out_u32[0];
             }
         };
 
         printf("\n[Prompt] %s\n[Response] ", prompt.c_str()); fflush(stdout);
         auto t_p0 = std::chrono::high_resolution_clock::now();
-        for (size_t i = 0; i < prompt_ids.size(); ++i) forward(prompt_ids[i], (int)i);
+        int next_id = 0;
+        for (size_t i = 0; i < prompt_ids.size(); ++i) {
+            bool is_last = (i + 1 == prompt_ids.size());
+            next_id = forward_1submit(prompt_ids[i], (int)i, is_last);
+        }
         double prefill_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t_p0).count();
 
         int pos = (int)prompt_ids.size(), gen_count = 0;
         auto t_g0 = std::chrono::high_resolution_clock::now();
         for (int step = 0; step < max_tokens; ++step) {
-            int next_id = (int)(std::max_element(logits.begin(), logits.end()) - logits.begin());
             if (next_id == m.eos_token_id) break;
             printf("%s", bpe.decode_token(next_id, m).c_str()); fflush(stdout);
             gen_count++;
-            forward(next_id, pos++);
+            next_id = forward_1submit(next_id, pos++, true);
         }
         double gen_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t_g0).count();
-        printf("\n\n[Stats] GPU: %s (Metal) | Dense E8 %.3f bpw (FWHT-%u) | Prefill: %zu tok (%.1f tok/s) | Decode: %d tok in %.2fs (%.2f tok/s) | Non-Finite: %d\n",
+        printf("\n\n[Stats] GPU: %s (Metal 1-Submit GPU-Resident) | Dense E8 %.3f bpw (FWHT-%u) | Prefill: %zu tok (%.1f tok/s) | Decode: %d tok in %.2fs (%.2f tok/s) | Non-Finite: %d\n",
                mtl.gpu_name.c_str(), bpw, fw, prompt_ids.size(), prompt_ids.size() / std::max(prefill_s, 1e-6),
                gen_count, gen_s, gen_count / std::max(gen_s, 1e-6), nf);
     }
