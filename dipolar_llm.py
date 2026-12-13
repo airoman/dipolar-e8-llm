@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """
-Dipolar E8 LLM v1.2.0 — Unified CLI (Vulkan 1.1+/1.4 · Apple Metal · Android APK · CUDA · WebGPU)
+Dipolar E8 LLM v1.3.0 — Unified CLI (Vulkan 1.1+/1.4 · Apple Metal · OpenAI Server · Android APK · CUDA · WebGPU)
 
 Usage:
     dipolar-llm doctor                                              # Print OS, compiler, Vulkan SDK, shader SHA-256 & Lean count
-    dipolar-llm chat [--gpu 1] [--bits 4|3|2] [--fwht 64|8|0]       # Live Vulkan 1.4 Dense E8 + FWHT-64 chat on local Ollama GGUF
+    dipolar-llm chat [-i] [--gpu 1] [--bits 4|3|2] [--ctx 4096]     # Live 1-Submit GPU-Resident Dense E8 + FWHT-64 chat
+    dipolar-llm serve [--port 8080] [--ctx 4096] [--bits 4|3]       # Zero-dep OpenAI HTTP server (SSE + tool_calls + KV reuse)
     dipolar-llm ppl [--gguf PATH] [--corpus PATH]                   # Exact full-model Perplexity (2,257 tokens / 2,252 predictions)
     dipolar-llm bench-ollama [--gguf PATH]                          # Multi-GPU Dense E8 GEMV benchmark on local Ollama GGUF
     dipolar-llm cascade [--gguf PATH]                               # 30-layer residual cascade & Softmax KL-divergence eval
-    dipolar-llm verify [--no-lean]                                  # Cross-language check, C++ selftest, and 35 Lean 4 declarations
+    dipolar-llm verify [--no-lean]                                  # Cross-language check, golden vectors, and 39 Lean 4 declarations
 """
 import argparse
 import hashlib
@@ -87,7 +88,7 @@ def build_resident_engine(out_exe):
 
 
 def cmd_doctor(_args):
-    print("=== dipolar-e8-llm v1.2.0 — Environment Doctor ===")
+    print("=== dipolar-e8-llm v1.3.0 — Environment Doctor ===")
     print(f"OS / Arch   : {platform.system()} {platform.release()} ({platform.machine()})")
     print(f"Python      : {sys.version.split()[0]} ({sys.executable})")
     print(f"Compilers   : g++={shutil.which('g++') or 'none'} | clang++={shutil.which('clang++') or 'none'}")
@@ -325,7 +326,7 @@ def main():
     p_demo = sub.add_parser("demo", help="Run standalone Vulkan 1.4 Dense E8 GEMV benchmark")
     p_demo.set_defaults(func=cmd_demo)
 
-    p_ver = sub.add_parser("verify", help="Verify all 35 Lean 4 declarations (34 theorems + 1 lemma, 0 sorry) and cross-language packing")
+    p_ver = sub.add_parser("verify", help="Verify all 39 Lean 4 declarations (38 theorems + 1 lemma, 0 sorry) and cross-language packing")
     p_ver.add_argument("--no-lean", action="store_true", help="Skip `lake build` (useful when Lean 4 is not installed)")
     p_ver.set_defaults(func=cmd_verify)
 

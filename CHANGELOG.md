@@ -4,8 +4,8 @@
 ### Added
 - **Zero-Dependency OpenAI-Compatible Local HTTP Server (`dipolar-llm serve`, `engine/dipolar_openai_server.py`):**
   - Exposes `GET /health`, `GET /v1/models`, and `POST /v1/chat/completions` (streaming SSE + non-streaming JSON + CORS) on Windows, Linux, macOS Apple Metal, and Termux Android — connect **OpenCode, Continue, Cline, Roo Code, Aider, Open WebUI, or VS Code (BYOM)** directly to `http://127.0.0.1:8080/v1`.
-  - **Automatic GPU KV-Cache Prefix Reuse (`kv_reused: true`):** Multi-turn requests only prefill the new user turn delta (zero re-prefill of conversation history).
-  - **Qwen2.5 / Qwen3 Tool Calling (`<tool_call>...</tool_call>` → OpenAI `tool_calls` JSON):** Enables local coding agents to invoke tools directly.
+  - **Automatic GPU KV-Cache Prefix Reuse (`kv_reused: true`) + Safe Context-Overflow Guard (`ctx_reset: true`, regression-tested in CI at `scripts/test_openai_server_regression.py`):** Multi-turn requests only prefill the new user turn delta (zero re-prefill of conversation history; verified live on **MacBook Air M1** dropping turn latency from `0.67s` → `0.32s` and 3-turn **OpenCode** session from `10.50s` → `1.58s` → `1.01s`).
+  - **Qwen2.5 / Qwen3 Tool Calling (`<tool_call>...</tool_call>` + bare-JSON fallback → OpenAI `tool_calls` JSON) & `stop` / `stop_sequences` support:** Verified live on MacBook Air M1 (`get_weather({"city":"Madrid"})` emitted as `tool_calls`).
 - **FP16-Packed GPU KV-Cache (`packHalf2x16` in Vulkan 1.1+ / native `half2` in Apple Metal) + FP16 Host Embeddings:**
   - Cuts KV-cache VRAM in **half** (`--ctx 4096` default, up to `16384` tokens on 8–16 GB devices) and cuts host embedding RAM in **half** (`519.3 MiB` → `259.6 MiB` on `Qwen2.5-0.5B`, lowering MacBook Air M1 total RSS from `~803 MiB` → `~555 MiB`).
 - **GPU Top-256 Stratified Sampling (`--temp`, `--top-p`, `--repeat-penalty`):**

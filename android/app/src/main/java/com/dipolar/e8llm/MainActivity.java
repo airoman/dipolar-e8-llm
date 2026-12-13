@@ -98,7 +98,7 @@ public class MainActivity extends Activity {
         tvChat.setTextColor(Color.parseColor("#F1F5F9"));
         tvChat.setTextSize(14f);
         tvChat.setText("Welcome to Dipolar E8 LLM (Scenario B: 1-Submit/Token GPU-Resident Vulkan 1.1+).\n"
-                + "• 0 Bytes LUT · FWHT-64 · 0 NaN · 35 Lean 4 Proofs\n"
+                + "• 0 Bytes LUT · FWHT-64 · FP16 KV (4096) · 0 NaN · 39 Lean 4 Proofs\n"
                 + "• Tap 'Load GGUF' or adb push qwen2.5-0.5b-instruct-q8_0.gguf to:\n"
                 + "  " + getExternalFilesDir(null) + "/model.gguf\n\n");
         svChat.addView(tvChat);

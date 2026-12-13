@@ -106,7 +106,7 @@ dipolar-llm ppl
 # [Windows / Linux / macOS — NumPy] 30-layer residual cascade & Softmax KL eval on local Ollama GGUF:
 dipolar-llm cascade
 
-# [Windows / Linux / macOS — Lean 4] Verify all 35 Lean 4 declarations (34 theorems + 1 lemma, 0 sorry) & golden packing:
+# [Windows / Linux / macOS — Lean 4] Verify all 39 Lean 4 declarations (38 theorems + 1 lemma, 0 sorry) & golden packing:
 dipolar-llm verify
 ```
 
@@ -129,7 +129,7 @@ Unlike CUDA-only quantizers (`QuIP#`, `QTIP`, `Marlin`, `AWQ`, `ExLlamaV2`), Dip
 | **Android Phones (Vulkan 1.1+)** | **Snapdragon 680 / Adreno 610** *(measured)*; Adreno 740/830, Mali, Xclipse *(projected)* | **Vulkan 1.1+** (`≈1.4 MB` APK / Termux) | `17–77 GB/s` | **`[Measured 1 Device]`** Honor ALT-LX3 (`Adreno 610`): `SmolLM2-135M` **`7.74 tok/s`** (`74.3 MB`, `0 NaN`); `Qwen2.5-0.5B` **`2.83–3.6 tok/s`** (`272.6 MB`, `0 NaN`) | **`[APK CI + 1 Device]`** |
 | **Any Browser (Zero Install)** | Chrome / Edge / Safari (Desktop & Mobile) | **WebGPU (`.wgsl`)** | Device-dependent | Browser-side $`E_8`$ dequantization + interactive HTML labs | WGSL included |
 
-*\*Speeds marked **Measured** are directly timed on our RTX 5060 Ti, 2-CU AMD Radeon iGPU, Apple MacBook Air M1 (`59.05 tok/s` live 1-Submit Metal chat + `64%` peak GEMV), and Honor ALT-LX3 (Snapdragon 680 / Adreno 610); all other rows are memory-bandwidth projections (`tok/s ≈ 0.72 × BW / active_model_bytes`). `4.625 bpw` and `3.625 bpw` with `FWHT-64` are production in `v1.2.0`; `2.625 bpw` remains experimental on 0.5B models without Hessian/iMatrix calibration.*
+*\*Speeds marked **Measured** are directly timed on our RTX 5060 Ti, 2-CU AMD Radeon iGPU, Apple MacBook Air M1 (`59.05 tok/s` live 1-Submit Metal chat + `64%` peak GEMV + live 3-turn OpenCode `0.32s` KV-reuse), and Honor ALT-LX3 (Snapdragon 680 / Adreno 610); all other rows are memory-bandwidth projections (`tok/s ≈ 0.72 × BW / active_model_bytes`). `4.625 bpw` and `3.625 bpw` with `FWHT-64` are production in `v1.3.0`; `2.625 bpw` remains experimental on 0.5B models without Hessian/iMatrix calibration.*
 
 ---
 
@@ -163,7 +163,7 @@ Unlike CUDA-only quantizers (`QuIP#`, `QTIP`, `Marlin`, `AWQ`, `ExLlamaV2`), Dip
 | `E8 Raw` (`v1.0`, no `FWHT-64`) | Pure 24-layer $`E_8`$ (`0 B LUT`) | `3.625 bpw` | `4.4989` | `89.92` | `v1.0.0` baseline (`-29.8%` vs `Q3_0-style`) |
 | `Q3_0-style` *(internal symmetric)* | Pure 24-layer block-32 symmetric | `3.500 bpw` | `4.8521` | `128.01` | Internal symmetric 3-bit baseline |
 
-> **2-Bit (`2.625 bpw`) — Honest Status in `v1.2.0`:** `FWHT-64` cuts raw `E8 2.625 bpw` PPL by **4.5×** (`6.74M` → `1.49M`, beating `Q2_0-style` `3.24M` by 2.2×), but pure data-free 2-bit on a tiny `0.5B` model still collapses end-to-end without Hessian/GPTQ/iMatrix calibration (notice `llama.cpp Q2_K` only survives by upgrading critical layers to 3–4 bit). We keep `2.625 bpw` marked experimental until Hessian/iMatrix calibration or larger-model (`7B+`) validation is added.
+> **2-Bit (`2.625 bpw`) — Honest Status in `v1.3.0`:** `FWHT-64` cuts raw `E8 2.625 bpw` PPL by **4.5×** (`6.74M` → `1.49M`, beating `Q2_0-style` `3.24M` by 2.2×), but pure data-free 2-bit on a tiny `0.5B` model still collapses end-to-end without Hessian/GPTQ/iMatrix calibration (notice `llama.cpp Q2_K` only survives by upgrading critical layers to 3–4 bit). We keep `2.625 bpw` marked experimental until Hessian/iMatrix calibration or larger-model (`7B+`) validation is added.
 
 ---
 

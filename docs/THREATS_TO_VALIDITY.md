@@ -1,6 +1,6 @@
-# Threats to Validity & Honest Scope (`v1.2.0`)
+# Threats to Validity & Honest Scope (`v1.3.0`)
 
-To make independent evaluation straightforward, we explicitly document the methodological boundaries of `v1.2.0`:
+To make independent evaluation straightforward, we explicitly document the methodological boundaries of `v1.3.0`:
 
 1. **Single Small Model for Full-Model Perplexity (`Qwen2.5-0.5B-Instruct`, `2,252` Predictions):**
    - Full 24-layer perplexity is measured on `Qwen2.5-0.5B-Instruct` (`2,257` tokens / `2,252` evaluated predictions from `benchmarks/eval_corpus_2k.txt`). Larger models (`1.5B–32B`) on WikiText-2 (`≥10k` tokens) are not yet evaluated end-to-end; `Gemma-4-26B-A4B` is evaluated at layer-level and 30-layer residual cascade (`scripts/eval_gemma4_30layer_cascade.py`).
@@ -13,7 +13,7 @@ To make independent evaluation straightforward, we explicitly document the metho
 4. **Throughput Variance Across Burst Lengths (`RTX 5060 Ti`):**
    - Our `1-Submit/Token` GPU-resident engine achieved `325.43 tok/s` on a `64`-token greedy decode on `RTX 5060 Ti`, while independent runs on `47`-token bursts measured `~214 tok/s` (`~6.7×–9.5×` over `v1.0.0`). Throughput varies with GPU clock boost state, prompt length, and decode length.
 5. **Executable Specification vs. Compiler Refinement in Lean 4:**
-   - Our 35 Lean 4 declarations (`34 theorems + 1 lemma`, compiled in CI via `lake build DipolarLLMKernels`) certify `BitVec 32` packing layouts, `FWHT-8` orthogonality/involution/RHT inner-product invariance, and `RMSNorm`/`AdamW` real-analysis bounds — **not** formal compiler refinement of SPIR-V or Metal machine code. `scripts/verify_lean_shader_golden.py` performs source-pattern + golden-vector checks (not live GPU execution); numerical accuracy is verified by `--selftest` on both Vulkan and Metal binaries.
+   - Our 39 Lean 4 declarations (`38 theorems + 1 lemma`, compiled in CI via `lake build DipolarLLMKernels`) certify `BitVec 32` packing layouts (including `fp16_kv_pack_roundtrip` and IEEE-754 `packHalf2x16_finite_never_fp32_nan_or_inf`), `FWHT-8` orthogonality/involution/RHT inner-product invariance, online streaming softmax rescaling, temperature softmax shift invariance, and `RMSNorm`/`AdamW` real-analysis bounds — **not** formal compiler refinement of SPIR-V or Metal machine code. `scripts/verify_lean_shader_golden.py` performs source-pattern + golden-vector checks (not live GPU execution); numerical accuracy is verified by `--selftest` / `--gpu-selftest` (Vulkan) and `--selftest` / `--selftest-ops` (Metal).
 6. **Platform Coverage Gaps:**
    - **Apple Silicon Metal:** `engine/dipolar_e8_chat_metal.mm` (1-Submit/Token GPU-resident Metal with `--selftest`) was verified live on one physical Apple Silicon device (**MacBook Air M1, 8 GB, fanless**: **`59.05 tok/s`** decode over `256` tokens in `4.34s`, **`70.9 tok/s`** prefill, `0 NaN`, and `~43.5 GB/s` physical GEMV BW = `64%` of M1 peak); M2/M3/M4 Pro/Max rows remain memory-bandwidth projections.
    - **Android:** The `≈1.4 MB` APK builds reproducibly in CI and ran live on one physical device (**Honor ALT-LX3 / Snapdragon 680 / Adreno 610**: `7.74 tok/s` on `SmolLM2-135M`, `2.83–3.6 tok/s` on `Qwen2.5-0.5B`, `0 NaN`); flagship Adreno 740/830 and Mali rows remain projections.
