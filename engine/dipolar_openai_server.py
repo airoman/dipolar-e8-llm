@@ -26,6 +26,69 @@ from typing import Any
 
 
 TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
+
+
+def extract_tool_calls(
+    text: str,
+    allowed_names: set[str] | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Parse <tool_call>{...}</tool_call> blocks (or bare/fenced JSON matching declared tool names) into OpenAI tool_calls."""
+    calls: list[dict[str, Any]] = []
+
+    def _try_add(raw_json: str) -> bool:
+        try:
+            obj = json.loads(raw_json)
+            if not isinstance(obj, dict):
+                return False
+            name = str(obj.get("name", "")).strip()
+            if not name or "arguments" not in obj:
+                return False
+            if allowed_names is not None and name not in allowed_names:
+                return False
+            args = obj.get("arguments", {})
+            args_str = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)
+            calls.append({
+                "id": f"call_{uuid.uuid4().hex[:12]}",
+                "type": "function",
+                "function": {"name": name, "arguments": args_str},
+            })
+            return True
+        except Exception:
+            return False
+
+    for m in TOOL_CALL_RE.finditer(text):
+        _try_add(m.group(1))
+    if calls:
+        return TOOL_CALL_RE.sub("", text).strip(), calls
+
+    # Fallback for small models (e.g. 0.5B-1.5B) that emit bare or ```json``` tool call JSON without <tool_call> tags
+    for m in FENCED_JSON_RE.finditer(text):
+        if _try_add(m.group(1)):
+            return FENCED_JSON_RE.sub("", text).strip(), calls
+
+    stripped = text.strip()
+    if stripped.startswith("{") and stripped.endswith("}"):
+        if _try_add(stripped):
+            return "", calls
+
+    return text.strip(), []
+
+
+def apply_stop_sequences(text: str, stops: list[str]) -> tuple[str, bool]:
+    """Truncate text at the earliest occurrence of any stop sequence."""
+    if not stops:
+        return text, False
+    earliest = len(text)
+    hit = False
+    for s in stops:
+        if not s:
+            continue
+        idx = text.find(s)
+        if idx != -1 and idx < earliest:
+            earliest = idx
+            hit = True
+    return text[:earliest], hit
 
 
 def format_chatml(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> str:
@@ -79,29 +142,8 @@ def format_chatml(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | 
     return "".join(parts)
 
 
-def extract_tool_calls(text: str) -> tuple[str, list[dict[str, Any]]]:
-    """Parse <tool_call>{...}</tool_call> blocks into OpenAI tool_calls format."""
-    calls: list[dict[str, Any]] = []
-    for m in TOOL_CALL_RE.finditer(text):
-        try:
-            obj = json.loads(m.group(1))
-            name = str(obj.get("name", ""))
-            args = obj.get("arguments", {})
-            args_str = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)
-            if name:
-                calls.append({
-                    "id": f"call_{uuid.uuid4().hex[:12]}",
-                    "type": "function",
-                    "function": {"name": name, "arguments": args_str},
-                })
-        except Exception:
-            continue
-    cleaned = TOOL_CALL_RE.sub("", text).strip()
-    return cleaned, calls
-
-
 class EngineWorker:
-    """Manages a persistent --serve-stdio C++/Metal GPU-resident process with prefix KV-cache reuse."""
+    """Manages a persistent --serve-stdio C++/Metal GPU-resident process with safe prefix KV-cache reuse."""
 
     def __init__(self, cmd: list[str], model_name: str, backend: str):
         self.cmd = cmd
@@ -109,6 +151,7 @@ class EngineWorker:
         self.backend = backend
         self.lock = threading.Lock()
         self.last_prompt_with_reply = ""
+        self.last_ctx = 0
         self.gpu_name = "Unknown GPU"
         self.vram_mib = 0.0
         self.max_seq = 4096
@@ -151,9 +194,18 @@ class EngineWorker:
         """Yields ('tok', str) chunks and finally ('end', stats_dict)."""
         with self.lock:
             assert self.proc.stdin is not None and self.proc.stdout is not None
+            ctx_reset = False
             if self.last_prompt_with_reply and full_prompt.startswith(self.last_prompt_with_reply):
-                reset = 0
-                send_prompt = full_prompt[len(self.last_prompt_with_reply):]
+                delta = full_prompt[len(self.last_prompt_with_reply):]
+                # Proactive overflow guard: never send a bare delta if KV-cache would overflow inside the engine!
+                est_delta_toks = max(len(delta) // 2, 16) + 48
+                if self.last_ctx + est_delta_toks >= self.max_seq:
+                    reset = 1
+                    send_prompt = full_prompt
+                    ctx_reset = True
+                else:
+                    reset = 0
+                    send_prompt = delta
             else:
                 reset = 1
                 send_prompt = full_prompt
@@ -175,17 +227,28 @@ class EngineWorker:
                     yield ("tok", piece)
                 elif line.startswith("END "):
                     p = line.split()
+                    new_ctx = int(p[5])
+                    prev_ctx = self.last_ctx
+                    self.last_ctx = new_ctx
+                    # Defensive check: if engine reset internally despite reset==0, never report kv_reused=True
+                    reused = (reset == 0)
+                    if reused and new_ctx < prev_ctx:
+                        reused = False
+                        ctx_reset = True
+                        self.last_prompt_with_reply = ""
+                    else:
+                        self.last_prompt_with_reply = full_prompt + "".join(reply_pieces)
                     stats = {
                         "prompt_tokens": int(p[1]),
                         "completion_tokens": int(p[2]),
                         "prefill_tps": float(p[3]),
                         "decode_tps": float(p[4]),
-                        "ctx": int(p[5]),
+                        "ctx": new_ctx,
                         "max_seq": int(p[6]),
                         "nan": int(p[7]),
-                        "kv_reused": (reset == 0),
+                        "kv_reused": reused,
+                        "ctx_reset": ctx_reset,
                     }
-                    self.last_prompt_with_reply = full_prompt + "".join(reply_pieces)
                     yield ("end", stats)
                     return
 
@@ -274,12 +337,14 @@ def run_openai_server(
             repeat_penalty = float(body.get("repeat_penalty", 1.05 if temperature > 0 else 1.0))
             stream = bool(body.get("stream", False))
             req_model = str(body.get("model") or worker.model_name)
+            raw_stop = body.get("stop") or body.get("stop_sequences")
+            stops: list[str] = [raw_stop] if isinstance(raw_stop, str) else (list(raw_stop) if isinstance(raw_stop, list) else [])
 
             full_prompt = format_chatml(messages, tools)
             cid = f"chatcmpl-{uuid.uuid4().hex[:16]}"
             created = int(time.time())
 
-            if stream and not tools:
+            if stream and not tools and not stops:
                 self.send_response(200)
                 self._send_cors()
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -315,7 +380,7 @@ def run_openai_server(
                         self.wfile.flush()
                 return
 
-            # Non-streaming (or tool-calling, where we parse <tool_call> before emitting)
+            # Non-streaming (or tool-calling / stop-sequence handling)
             tokens: list[str] = []
             stats: dict[str, Any] = {}
             for kind, val in worker.stream_completion(full_prompt, max_tokens, temperature, top_p, repeat_penalty):
@@ -324,8 +389,16 @@ def run_openai_server(
                 elif kind == "end":
                     stats = val
 
-            full_text = "".join(tokens)
-            cleaned, tool_calls = extract_tool_calls(full_text) if tools else (full_text, [])
+            full_text, _ = apply_stop_sequences("".join(tokens), stops)
+            allowed_names: set[str] | None = None
+            if tools:
+                allowed_names = {
+                    str(t.get("function", {}).get("name", "")).strip()
+                    for t in tools
+                    if isinstance(t, dict) and isinstance(t.get("function"), dict)
+                }
+                allowed_names.discard("")
+            cleaned, tool_calls = extract_tool_calls(full_text, allowed_names=allowed_names) if tools else (full_text, [])
 
             if stream:
                 # Stream parsed tool_calls or text as OpenAI SSE

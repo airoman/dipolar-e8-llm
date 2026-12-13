@@ -19,3 +19,6 @@ To make independent evaluation straightforward, we explicitly document the metho
    - **Android:** The `≈1.4 MB` APK builds reproducibly in CI and ran live on one physical device (**Honor ALT-LX3 / Snapdragon 680 / Adreno 610**: `7.74 tok/s` on `SmolLM2-135M`, `2.83–3.6 tok/s` on `Qwen2.5-0.5B`, `0 NaN`); flagship Adreno 740/830 and Mali rows remain projections.
 7. **Isolated `13.941×` Speedup Baseline:**
    - The `13.941×` isolated kernel speedup compares Conway–Sloane's $O(8)$ table-free decoder against a **240-root brute-force codebook scan**, not against QuIP# or QTIP's CUDA LUT kernels.
+8. **OpenAI Server (`dipolar-llm serve`) Practical Limits (`v1.3.0`):**
+   - **Context window (`--ctx`):** When a multi-turn session approaches `--ctx`, the server proactively resets KV-cache (`kv_reused: false, ctx_reset: true`) and re-prefills the prompt cleanly; set `--ctx` ≥ your expected session length (default `4096`, up to `16384` with FP16 KV-cache).
+   - **Tool calling (`tool_calls`):** The OpenAI tool schema + `<tool_call>` / bare-JSON parser is implemented and regression-tested in CI (`scripts/test_openai_server_regression.py`), but there is no grammar/JSON-schema constrained sampler yet; reliable multi-step tool calling requires `≥1.5B` models (e.g., `Qwen2.5-Coder-3B/7B`) rather than `0.5B`.

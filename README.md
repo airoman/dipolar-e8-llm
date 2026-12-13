@@ -87,7 +87,9 @@ Or open [`demo/can_my_device_run_this_llm.html`](demo/can_my_device_run_this_llm
 
 ```bash
 # [Windows / Linux / macOS] OpenAI-Compatible Local Server (OpenCode · Continue · Cline · Open WebUI):
-dipolar-llm serve --bits 4 --ctx 4096 --port 8080                                          # Exposes http://127.0.0.1:8080/v1 (SSE + tool_calls + KV prefix reuse!)
+dipolar-llm serve --bits 4 --ctx 4096 --port 8080                                          # Exposes http://127.0.0.1:8080/v1 (SSE + stop + KV prefix reuse!)
+# Note: set --ctx >= expected session length (up to 16384 with FP16 KV-cache; crossing --ctx resets KV-cache cleanly).
+# Note: tool_calls parser (<tool_call> + bare JSON) is ready; reliable agentic tool use requires >=1.5B models or grammar constraints.
 
 # [Windows / Linux — Vulkan 1.1+] Live 1-Submit/Token GPU-Resident Dense E8 + FWHT-64 chat on your GPU:
 dipolar-llm chat --gpu 0 --bits 4 --interactive --temp 0.3                                 # Multi-turn chat (persistent FP16 GPU KV-cache, /reset to clear)

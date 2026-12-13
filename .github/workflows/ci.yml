@@ -43,7 +43,7 @@ jobs:
           python3 scripts/verify_lean_shader_golden.py
           python3 dipolar_llm.py doctor
           python3 dipolar_llm.py verify --no-lean
-          python3 -c "import sys; sys.path.insert(0,'engine'); import dipolar_openai_server as s; c,t=s.extract_tool_calls('<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"README.md\"}}</tool_call>'); assert len(t)==1 and t[0]['function']['name']=='read_file'; print('OpenAI tool_call parser PASS')"
+          python3 scripts/test_openai_server_regression.py
       - name: Audit Apache-2.0 LICENSE, NOTICE, results/index.json, CSVs & 39 Lean 4 Decls
         run: |
           test $(wc -c < LICENSE) -gt 10000
