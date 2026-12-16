@@ -10,6 +10,7 @@
  *     SwiGLU, Residual Add, and GPU Argmax -> returns ONLY 8 bytes (next_token_id, nan_count)!
  */
 #include <vulkan/vulkan.h>
+#include "dipolar_e8_cache.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -489,10 +490,41 @@ struct GpuResidentEngine {
         return ds;
     }
 
+    bool loaded_from_cache = false;
+
     bool init(int gpu_idx, const std::vector<uint32_t>& gemv_spv, const std::vector<uint32_t>& ops_spv,
-              const std::string& gguf_path, uint32_t qbits = 4, uint32_t fwht = 64, uint32_t max_ctx = 1024) {
+              const std::string& gguf_path, uint32_t qbits = 4, uint32_t fwht = 64, uint32_t max_ctx = 4096,
+              bool use_cache = true) {
         bits = qbits; fwht_block = fwht; max_seq = max_ctx;
-        if (!model.load_header(gguf_path)) { fprintf(stderr, "Cannot load GGUF: %s\n", gguf_path.c_str()); return false; }
+        std::error_code fs_ec;
+        uint64_t gguf_size = std::filesystem::file_size(gguf_path, fs_ec);
+        if (fs_ec) gguf_size = 0ull;
+        std::string cache_path = dipolar_cache::default_cache_path(gguf_path, bits, fwht);
+
+        bool has_valid_cache = false;
+        dipolar_cache::E8BinHeader chdr{};
+        std::vector<dipolar_cache::E8BinEntry> cents;
+        if (use_cache) {
+            std::ifstream cf(cache_path, std::ios::binary);
+            if (cf && cf.read((char*)&chdr, sizeof(chdr)) &&
+                chdr.magic == dipolar_cache::E8BIN_MAGIC &&
+                chdr.version == dipolar_cache::E8BIN_VERSION &&
+                chdr.bits == bits && chdr.fwht_block == fwht &&
+                (gguf_size == 0ull || chdr.source_gguf_size == gguf_size)) {
+                cents.resize(chdr.entry_count);
+                if (cf.read((char*)cents.data(), (std::streamsize)(cents.size() * sizeof(dipolar_cache::E8BinEntry)))) {
+                    model.n_layers = (int)chdr.n_layers; model.dim = (int)chdr.dim; model.hidden_dim = (int)chdr.hidden_dim;
+                    model.n_heads = (int)chdr.n_heads; model.n_kv_heads = (int)chdr.n_kv_heads;
+                    model.vocab_size = (int)chdr.vocab_size; model.eos_token_id = chdr.eos_token_id;
+                    model.arch = (chdr.is_neox != 0u) ? "qwen2" : "llama";
+                    model.rope_theta = chdr.rope_theta; model.rms_eps = chdr.rms_eps;
+                    has_valid_cache = true;
+                }
+            }
+        }
+        if (!has_valid_cache) {
+            if (!model.load_header(gguf_path)) { fprintf(stderr, "Cannot load GGUF: %s\n", gguf_path.c_str()); return false; }
+        }
 
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.pApplicationName = "DipolarE8Resident"; app.apiVersion = VK_API_VERSION_1_1;
@@ -580,35 +612,154 @@ struct GpuResidentEngine {
         d_out_u32 = create_buf(520 * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
         memset(d_out_u32.mapped, 0, 520 * 4);
 
-        bool use_fw = (fwht_block == 64u);
-        {
-            auto tok_fp32 = model.load_tensor_fp32("token_embd.weight");
-            d_out_norm = make_device_floats(model.load_tensor_fp32("output_norm.weight"));
-            // Pack tied LM-head (or output.weight) as Dense E8 + FWHT-64 on GPU!
-            if (model.tensors.count("output.weight")) {
-                auto lm_w = model.load_tensor_fp32("output.weight");
-                ds_lm_head = alloc_gemv_ds(pack_dense_e8(lm_w.data(), (uint32_t)model.vocab_size, (uint32_t)D, bits, use_fw), d_xb.buf, d_logits.buf);
-            } else {
-                ds_lm_head = alloc_gemv_ds(pack_dense_e8(tok_fp32.data(), (uint32_t)model.vocab_size, (uint32_t)D, bits, use_fw), d_xb.buf, d_logits.buf);
+        auto alloc_gemv_raw = [&](const uint32_t* d_ptr, size_t bd, const uint32_t* m_ptr, size_t bm,
+                                  const uint32_t* c_ptr, size_t bc, VkBuffer x_b, VkBuffer y_b) -> VkDescriptorSet {
+            VkBuf bdata = create_buf(bd, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            VkBuf bmeta = create_buf(bm, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            VkBuf bcos  = create_buf(bc, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            upload_device(bdata, d_ptr, bd);
+            upload_device(bmeta, m_ptr, bm);
+            upload_device(bcos, c_ptr, bc);
+            total_vram_bytes += bd + bm + bc;
+            VkDescriptorSet ds = VK_NULL_HANDLE;
+            VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            dsai.descriptorPool = dpool; dsai.descriptorSetCount = 1; dsai.pSetLayouts = &dsl_gemv;
+            vkAllocateDescriptorSets(dev, &dsai, &ds);
+            VkDescriptorBufferInfo dbis[6] = {
+                {d_dummy.buf, 0, VK_WHOLE_SIZE}, {bdata.buf, 0, VK_WHOLE_SIZE},
+                {bmeta.buf, 0, VK_WHOLE_SIZE},   {bcos.buf, 0, VK_WHOLE_SIZE},
+                {x_b, 0, VK_WHOLE_SIZE},         {y_b, 0, VK_WHOLE_SIZE}
+            };
+            VkWriteDescriptorSet ws[6]{};
+            for (uint32_t i = 0; i < 6; ++i) {
+                ws[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                ws[i].dstSet = ds; ws[i].dstBinding = i; ws[i].descriptorCount = 1;
+                ws[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; ws[i].pBufferInfo = &dbis[i];
             }
-            // Compress host embedding lookup table to FP16 (cuts host RSS in half!)
-            tok_embd_fp16.resize(tok_fp32.size());
-            for (size_t i = 0; i < tok_fp32.size(); ++i) tok_embd_fp16[i] = fp32_to_fp16(tok_fp32[i]);
+            vkUpdateDescriptorSets(dev, 6, ws, 0, nullptr);
+            return ds;
+        };
+
+        bool use_fw = (fwht_block == 64u);
+        layers.resize(model.n_layers);
+
+        if (has_valid_cache) {
+            loaded_from_cache = true;
+            std::ifstream cf(cache_path, std::ios::binary);
+            auto read_blob = [&](const dipolar_cache::E8BinEntry& e, std::vector<uint8_t>& buf) {
+                buf.resize((size_t)e.nbytes);
+                if (e.nbytes > 0) { cf.seekg((std::streamoff)e.offset); cf.read((char*)buf.data(), (std::streamsize)e.nbytes); }
+            };
+            struct Triple { std::vector<uint8_t> d, m, c; };
+            Triple lm_t;
+            std::vector<Triple> wq_t(model.n_layers), wk_t(model.n_layers), wv_t(model.n_layers),
+                                wo_t(model.n_layers), wg_t(model.n_layers), wu_t(model.n_layers), wd_t(model.n_layers);
+            std::vector<uint8_t> tmp;
+            for (const auto& e : cents) {
+                if (e.kind == dipolar_cache::TK_VOCAB_BLOB) {
+                    read_blob(e, tmp);
+                    std::vector<std::pair<std::string, int>> merges;
+                    dipolar_cache::decode_vocab_blob(tmp.data(), tmp.size(), model.vocab, merges);
+                    for (size_t vi = 0; vi < model.vocab.size(); ++vi) model.token_to_id[model.vocab[vi]] = (int)vi;
+                    model.merge_rank.reserve(merges.size());
+                    for (const auto& kv : merges) model.merge_rank[kv.first] = kv.second;
+                } else if (e.kind == dipolar_cache::TK_TOK_EMBD_F16) {
+                    tok_embd_fp16.resize((size_t)(e.nbytes / 2));
+                    cf.seekg((std::streamoff)e.offset);
+                    cf.read((char*)tok_embd_fp16.data(), (std::streamsize)e.nbytes);
+                } else if (e.kind == dipolar_cache::TK_OUT_NORM_F32) {
+                    std::vector<float> v((size_t)(e.nbytes / 4));
+                    cf.seekg((std::streamoff)e.offset); cf.read((char*)v.data(), (std::streamsize)e.nbytes);
+                    d_out_norm = make_device_floats(v);
+                } else if (e.kind == dipolar_cache::TK_LM_DATA) read_blob(e, lm_t.d);
+                else if (e.kind == dipolar_cache::TK_LM_META) read_blob(e, lm_t.m);
+                else if (e.kind == dipolar_cache::TK_LM_COSET) read_blob(e, lm_t.c);
+                else if (e.layer >= 0 && e.layer < model.n_layers) {
+                    int li = e.layer;
+                    auto& L = layers[li];
+                    if (e.kind == dipolar_cache::TK_ATTN_NORM || e.kind == dipolar_cache::TK_FFN_NORM || e.kind == dipolar_cache::TK_QKV_BIAS) {
+                        std::vector<float> v((size_t)(e.nbytes / 4));
+                        cf.seekg((std::streamoff)e.offset); cf.read((char*)v.data(), (std::streamsize)e.nbytes);
+                        if (e.kind == dipolar_cache::TK_ATTN_NORM) L.attn_norm = make_device_floats(v);
+                        else if (e.kind == dipolar_cache::TK_FFN_NORM) L.ffn_norm = make_device_floats(v);
+                        else { L.qkv_bias = make_device_floats(v); L.has_qkv_bias = true; }
+                    } else if (e.kind <= dipolar_cache::TK_WQ_COSET) {
+                        int s = (int)(e.kind - dipolar_cache::TK_WQ_DATA); read_blob(e, s==0?wq_t[li].d:(s==1?wq_t[li].m:wq_t[li].c));
+                    } else if (e.kind <= dipolar_cache::TK_WK_COSET) {
+                        int s = (int)(e.kind - dipolar_cache::TK_WK_DATA); read_blob(e, s==0?wk_t[li].d:(s==1?wk_t[li].m:wk_t[li].c));
+                    } else if (e.kind <= dipolar_cache::TK_WV_COSET) {
+                        int s = (int)(e.kind - dipolar_cache::TK_WV_DATA); read_blob(e, s==0?wv_t[li].d:(s==1?wv_t[li].m:wv_t[li].c));
+                    } else if (e.kind <= dipolar_cache::TK_WO_COSET) {
+                        int s = (int)(e.kind - dipolar_cache::TK_WO_DATA); read_blob(e, s==0?wo_t[li].d:(s==1?wo_t[li].m:wo_t[li].c));
+                    } else if (e.kind <= dipolar_cache::TK_WG_COSET) {
+                        int s = (int)(e.kind - dipolar_cache::TK_WG_DATA); read_blob(e, s==0?wg_t[li].d:(s==1?wg_t[li].m:wg_t[li].c));
+                    } else if (e.kind <= dipolar_cache::TK_WU_COSET) {
+                        int s = (int)(e.kind - dipolar_cache::TK_WU_DATA); read_blob(e, s==0?wu_t[li].d:(s==1?wu_t[li].m:wu_t[li].c));
+                    } else if (e.kind <= dipolar_cache::TK_WD_COSET) {
+                        int s = (int)(e.kind - dipolar_cache::TK_WD_DATA); read_blob(e, s==0?wd_t[li].d:(s==1?wd_t[li].m:wd_t[li].c));
+                    }
+                }
+            }
+            ds_lm_head = alloc_gemv_raw((const uint32_t*)lm_t.d.data(), lm_t.d.size(),
+                                        (const uint32_t*)lm_t.m.data(), lm_t.m.size(),
+                                        (const uint32_t*)lm_t.c.data(), lm_t.c.size(), d_xb.buf, d_logits.buf);
+            ds_out_norm = alloc_ops_ds(d_x.buf, d_out_norm.buf, d_xb.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf);
+            ds_argmax   = alloc_ops_ds(d_logits.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf);
+            for (int l = 0; l < model.n_layers; ++l) {
+                auto& L = layers[l];
+                if (!L.has_qkv_bias) L.qkv_bias = d_dummy;
+                L.ds_wq    = alloc_gemv_raw((const uint32_t*)wq_t[l].d.data(), wq_t[l].d.size(), (const uint32_t*)wq_t[l].m.data(), wq_t[l].m.size(), (const uint32_t*)wq_t[l].c.data(), wq_t[l].c.size(), d_xb.buf, d_q.buf);
+                L.ds_wk    = alloc_gemv_raw((const uint32_t*)wk_t[l].d.data(), wk_t[l].d.size(), (const uint32_t*)wk_t[l].m.data(), wk_t[l].m.size(), (const uint32_t*)wk_t[l].c.data(), wk_t[l].c.size(), d_xb.buf, d_k.buf);
+                L.ds_wv    = alloc_gemv_raw((const uint32_t*)wv_t[l].d.data(), wv_t[l].d.size(), (const uint32_t*)wv_t[l].m.data(), wv_t[l].m.size(), (const uint32_t*)wv_t[l].c.data(), wv_t[l].c.size(), d_xb.buf, d_v.buf);
+                L.ds_wo    = alloc_gemv_raw((const uint32_t*)wo_t[l].d.data(), wo_t[l].d.size(), (const uint32_t*)wo_t[l].m.data(), wo_t[l].m.size(), (const uint32_t*)wo_t[l].c.data(), wo_t[l].c.size(), d_att.buf, d_xb.buf);
+                L.ds_wgate = alloc_gemv_raw((const uint32_t*)wg_t[l].d.data(), wg_t[l].d.size(), (const uint32_t*)wg_t[l].m.data(), wg_t[l].m.size(), (const uint32_t*)wg_t[l].c.data(), wg_t[l].c.size(), d_xb.buf, d_hb.buf);
+                L.ds_wup   = alloc_gemv_raw((const uint32_t*)wu_t[l].d.data(), wu_t[l].d.size(), (const uint32_t*)wu_t[l].m.data(), wu_t[l].m.size(), (const uint32_t*)wu_t[l].c.data(), wu_t[l].c.size(), d_xb.buf, d_hb2.buf);
+                L.ds_wdown = alloc_gemv_raw((const uint32_t*)wd_t[l].d.data(), wd_t[l].d.size(), (const uint32_t*)wd_t[l].m.data(), wd_t[l].m.size(), (const uint32_t*)wd_t[l].c.data(), wd_t[l].c.size(), d_hb.buf, d_xb.buf);
+                L.ds_norm1     = alloc_ops_ds(d_x.buf, L.attn_norm.buf, d_xb.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf);
+                L.ds_rope_kv   = alloc_ops_ds(d_q.buf, d_k.buf, d_v.buf, d_kcache.buf, d_vcache.buf, L.qkv_bias.buf);
+                L.ds_attn      = alloc_ops_ds(d_q.buf, d_kcache.buf, d_vcache.buf, d_att.buf, d_dummy.buf, d_dummy.buf);
+                L.ds_fwht_att  = alloc_ops_ds(d_att.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf);
+                L.ds_res_norm2 = alloc_ops_ds(d_x.buf, L.ffn_norm.buf, d_xb.buf, d_xb.buf, d_dummy.buf, d_dummy.buf);
+                L.ds_swiglu    = alloc_ops_ds(d_hb.buf, d_hb2.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf);
+                L.ds_res2      = alloc_ops_ds(d_x.buf, d_xb.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf);
+            }
+            return true;
         }
+
+        auto tok_fp32 = model.load_tensor_fp32("token_embd.weight");
+        auto out_norm_fp32 = model.load_tensor_fp32("output_norm.weight");
+        d_out_norm = make_device_floats(out_norm_fp32);
+        PackedE8 plm;
+        if (model.tensors.count("output.weight")) {
+            auto lm_w = model.load_tensor_fp32("output.weight");
+            plm = pack_dense_e8(lm_w.data(), (uint32_t)model.vocab_size, (uint32_t)D, bits, use_fw);
+        } else {
+            plm = pack_dense_e8(tok_fp32.data(), (uint32_t)model.vocab_size, (uint32_t)D, bits, use_fw);
+        }
+        ds_lm_head = alloc_gemv_ds(plm, d_xb.buf, d_logits.buf);
+        tok_embd_fp16.resize(tok_fp32.size());
+        for (size_t i = 0; i < tok_fp32.size(); ++i) tok_embd_fp16[i] = fp32_to_fp16(tok_fp32[i]);
+        tok_fp32.clear(); tok_fp32.shrink_to_fit();
+
         ds_out_norm = alloc_ops_ds(d_x.buf, d_out_norm.buf, d_xb.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf);
         ds_argmax   = alloc_ops_ds(d_logits.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf);
 
-        layers.resize(model.n_layers);
+        struct HeldL { std::vector<float> an, fn, qkv; PackedE8 wq, wk, wv, wo, wg, wu, wd; };
+        std::vector<HeldL> held(use_cache ? model.n_layers : 0);
+
         for (int l = 0; l < model.n_layers; ++l) {
             std::string p = "blk." + std::to_string(l) + ".";
             auto& L = layers[l];
-            L.attn_norm = make_device_floats(model.load_tensor_fp32(p + "attn_norm.weight"));
-            L.ffn_norm  = make_device_floats(model.load_tensor_fp32(p + "ffn_norm.weight"));
+            auto an = model.load_tensor_fp32(p + "attn_norm.weight");
+            auto fn = model.load_tensor_fp32(p + "ffn_norm.weight");
+            L.attn_norm = make_device_floats(an);
+            L.ffn_norm  = make_device_floats(fn);
+            std::vector<float> qkv;
             if (model.tensors.count(p + "attn_q.bias")) {
                 auto qb = model.load_tensor_fp32(p + "attn_q.bias");
                 auto kb = model.load_tensor_fp32(p + "attn_k.bias");
                 auto vb = model.load_tensor_fp32(p + "attn_v.bias");
-                std::vector<float> qkv; qkv.reserve(D + 2 * kv_dim);
+                qkv.reserve(D + 2 * kv_dim);
                 qkv.insert(qkv.end(), qb.begin(), qb.end());
                 qkv.insert(qkv.end(), kb.begin(), kb.end());
                 qkv.insert(qkv.end(), vb.begin(), vb.end());
@@ -618,13 +769,21 @@ struct GpuResidentEngine {
                 L.qkv_bias = d_dummy;
                 L.has_qkv_bias = false;
             }
-            L.ds_wq    = alloc_gemv_ds(pack_dense_e8(model.load_tensor_fp32(p + "attn_q.weight").data(), D, D, bits, use_fw), d_xb.buf, d_q.buf);
-            L.ds_wk    = alloc_gemv_ds(pack_dense_e8(model.load_tensor_fp32(p + "attn_k.weight").data(), kv_dim, D, bits, use_fw), d_xb.buf, d_k.buf);
-            L.ds_wv    = alloc_gemv_ds(pack_dense_e8(model.load_tensor_fp32(p + "attn_v.weight").data(), kv_dim, D, bits, use_fw), d_xb.buf, d_v.buf);
-            L.ds_wo    = alloc_gemv_ds(pack_dense_e8(model.load_tensor_fp32(p + "attn_output.weight").data(), D, D, bits, use_fw), d_att.buf, d_xb.buf);
-            L.ds_wgate = alloc_gemv_ds(pack_dense_e8(model.load_tensor_fp32(p + "ffn_gate.weight").data(), H, D, bits, use_fw), d_xb.buf, d_hb.buf);
-            L.ds_wup   = alloc_gemv_ds(pack_dense_e8(model.load_tensor_fp32(p + "ffn_up.weight").data(), H, D, bits, use_fw), d_xb.buf, d_hb2.buf);
-            L.ds_wdown = alloc_gemv_ds(pack_dense_e8(model.load_tensor_fp32(p + "ffn_down.weight").data(), D, H, bits, use_fw), d_hb.buf, d_xb.buf);
+            auto pq = pack_dense_e8(model.load_tensor_fp32(p + "attn_q.weight").data(), D, D, bits, use_fw);
+            auto pk = pack_dense_e8(model.load_tensor_fp32(p + "attn_k.weight").data(), kv_dim, D, bits, use_fw);
+            auto pv = pack_dense_e8(model.load_tensor_fp32(p + "attn_v.weight").data(), kv_dim, D, bits, use_fw);
+            auto po = pack_dense_e8(model.load_tensor_fp32(p + "attn_output.weight").data(), D, D, bits, use_fw);
+            auto pg = pack_dense_e8(model.load_tensor_fp32(p + "ffn_gate.weight").data(), H, D, bits, use_fw);
+            auto pu = pack_dense_e8(model.load_tensor_fp32(p + "ffn_up.weight").data(), H, D, bits, use_fw);
+            auto pd = pack_dense_e8(model.load_tensor_fp32(p + "ffn_down.weight").data(), D, H, bits, use_fw);
+
+            L.ds_wq    = alloc_gemv_ds(pq, d_xb.buf, d_q.buf);
+            L.ds_wk    = alloc_gemv_ds(pk, d_xb.buf, d_k.buf);
+            L.ds_wv    = alloc_gemv_ds(pv, d_xb.buf, d_v.buf);
+            L.ds_wo    = alloc_gemv_ds(po, d_att.buf, d_xb.buf);
+            L.ds_wgate = alloc_gemv_ds(pg, d_xb.buf, d_hb.buf);
+            L.ds_wup   = alloc_gemv_ds(pu, d_xb.buf, d_hb2.buf);
+            L.ds_wdown = alloc_gemv_ds(pd, d_hb.buf, d_xb.buf);
 
             L.ds_norm1     = alloc_ops_ds(d_x.buf, L.attn_norm.buf, d_xb.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf);
             L.ds_rope_kv   = alloc_ops_ds(d_q.buf, d_k.buf, d_v.buf, d_kcache.buf, d_vcache.buf, L.qkv_bias.buf);
@@ -633,6 +792,50 @@ struct GpuResidentEngine {
             L.ds_res_norm2 = alloc_ops_ds(d_x.buf, L.ffn_norm.buf, d_xb.buf, d_xb.buf, d_dummy.buf, d_dummy.buf);
             L.ds_swiglu    = alloc_ops_ds(d_hb.buf, d_hb2.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf);
             L.ds_res2      = alloc_ops_ds(d_x.buf, d_xb.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf, d_dummy.buf);
+
+            if (use_cache) {
+                held[l] = {std::move(an), std::move(fn), std::move(qkv),
+                           std::move(pq), std::move(pk), std::move(pv), std::move(po), std::move(pg), std::move(pu), std::move(pd)};
+            }
+        }
+
+        if (use_cache) {
+            std::vector<std::pair<std::string, int>> merges(model.merge_rank.begin(), model.merge_rank.end());
+            auto vblob = dipolar_cache::encode_vocab_blob(model.vocab, merges);
+            dipolar_cache::E8BinHeader hdr{};
+            hdr.bits = bits; hdr.fwht_block = fwht_block;
+            hdr.n_layers = (uint32_t)model.n_layers; hdr.dim = (uint32_t)D; hdr.hidden_dim = (uint32_t)H;
+            hdr.n_heads = (uint32_t)model.n_heads; hdr.n_kv_heads = (uint32_t)model.n_kv_heads;
+            hdr.vocab_size = (uint32_t)model.vocab_size; hdr.eos_token_id = model.eos_token_id;
+            hdr.is_neox = (model.arch != "llama") ? 1u : 0u; hdr.rope_theta = model.rope_theta; hdr.rms_eps = model.rms_eps;
+            hdr.source_gguf_size = gguf_size;
+
+            std::vector<dipolar_cache::CacheWriteBlob> blobs;
+            blobs.push_back({dipolar_cache::TK_VOCAB_BLOB, -1, vblob.data(), vblob.size()});
+            blobs.push_back({dipolar_cache::TK_TOK_EMBD_F16, -1, tok_embd_fp16.data(), tok_embd_fp16.size() * 2});
+            blobs.push_back({dipolar_cache::TK_OUT_NORM_F32, -1, out_norm_fp32.data(), out_norm_fp32.size() * 4});
+            blobs.push_back({dipolar_cache::TK_LM_DATA, -1, plm.data.data(), plm.data.size() * 4});
+            blobs.push_back({dipolar_cache::TK_LM_META, -1, plm.meta.data(), plm.meta.size() * 4});
+            blobs.push_back({dipolar_cache::TK_LM_COSET, -1, plm.coset.data(), plm.coset.size() * 4});
+            auto push_m = [&](int li, uint32_t k0, const PackedE8& pm) {
+                blobs.push_back({k0, li, pm.data.data(), pm.data.size() * 4});
+                blobs.push_back({k0 + 1u, li, pm.meta.data(), pm.meta.size() * 4});
+                blobs.push_back({k0 + 2u, li, pm.coset.data(), pm.coset.size() * 4});
+            };
+            for (int l = 0; l < model.n_layers; ++l) {
+                blobs.push_back({dipolar_cache::TK_ATTN_NORM, l, held[l].an.data(), held[l].an.size() * 4});
+                blobs.push_back({dipolar_cache::TK_FFN_NORM, l, held[l].fn.data(), held[l].fn.size() * 4});
+                if (!held[l].qkv.empty())
+                    blobs.push_back({dipolar_cache::TK_QKV_BIAS, l, held[l].qkv.data(), held[l].qkv.size() * 4});
+                push_m(l, dipolar_cache::TK_WQ_DATA, held[l].wq);
+                push_m(l, dipolar_cache::TK_WK_DATA, held[l].wk);
+                push_m(l, dipolar_cache::TK_WV_DATA, held[l].wv);
+                push_m(l, dipolar_cache::TK_WO_DATA, held[l].wo);
+                push_m(l, dipolar_cache::TK_WG_DATA, held[l].wg);
+                push_m(l, dipolar_cache::TK_WU_DATA, held[l].wu);
+                push_m(l, dipolar_cache::TK_WD_DATA, held[l].wd);
+            }
+            dipolar_cache::write_e8bin(cache_path, hdr, blobs);
         }
         return true;
     }

@@ -432,5 +432,12 @@ kernel void dipolar_e8_transformer_ops_metal(
         s_sb[lid] = act ? a[idx] : 0.0f;
         mtl_fwht64_shared_4blocks(s_sb, lid, act, pc.sign_lo, pc.sign_hi);
         if (act) a[idx] = s_sb[lid];
+    } else if (pc.op == 8u) {
+        // v1.4.0: Zero-copy GPU FP16 embedding lookup (Unified Memory M1-M5, eliminates CPU->GPU memcpy!)
+        uint D = pc.p0, tok_id = pc.p1, idx = wgid * 256u + lid;
+        if (idx < D) {
+            device const half* emb = (device const half*)a;
+            b[idx] = float(emb[(size_t)tok_id * D + idx]);
+        }
     }
 }

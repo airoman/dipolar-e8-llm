@@ -18,6 +18,7 @@
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include "dipolar_e8_cache.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -25,10 +26,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <sstream>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static std::string mtl_to_hex(const std::string& s) {
     static const char* hd = "0123456789abcdef";
@@ -449,6 +454,18 @@ struct MetalEngine {
         return m;
     }
 
+    // v1.4.0: Zero-copy Metal buffer directly over page-aligned mmap'd .e8bin region (0 extra RAM!)
+    id<MTLBuffer> wrap_nocopy(const void* ptr, uint64_t nbytes) {
+        uint64_t aligned = dipolar_cache::align_up(std::max<uint64_t>(nbytes, 16ull));
+        total_vram_bytes += (size_t)nbytes;
+        id<MTLBuffer> b = [dev newBufferWithBytesNoCopy:(void*)ptr
+                                                 length:(NSUInteger)aligned
+                                                options:MTLResourceStorageModeShared
+                                            deallocator:nil];
+        if (!b) b = [dev newBufferWithBytes:ptr length:(NSUInteger)std::max<uint64_t>(nbytes, 16ull) options:MTLResourceStorageModeShared];
+        return b;
+    }
+
     void encode_gemv(id<MTLComputeCommandEncoder> enc, const MetalE8Matrix& m,
                      id<MTLBuffer> inBuf, id<MTLBuffer> outBuf) {
         DenseE8Params p{m.M, m.K, m.bits, 1e-6f};
@@ -505,12 +522,15 @@ int main(int argc, char** argv) {
         int bits = 4, fwht_block = 64, max_tokens = 128, ctx_len = 4096;
         float temp = 0.0f, top_p = 0.95f, repeat_penalty = 1.0f;
         bool run_selftest = false, run_selftest_ops = false, interactive = false, serve_stdio = false;
+        bool no_cache = false, pack_only = false;
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
             if (a == "--selftest") run_selftest = true;
             else if (a == "--selftest-ops") run_selftest_ops = true;
             else if (a == "--interactive" || a == "-i") interactive = true;
             else if (a == "--serve-stdio") serve_stdio = true;
+            else if (a == "--no-cache") no_cache = true;
+            else if (a == "--pack-only") pack_only = true;
             else if (a == "--gguf" && i + 1 < argc) gguf_path = argv[++i];
             else if (a == "--metal" && i + 1 < argc) metal_path = argv[++i];
             else if (a == "--bits" && i + 1 < argc) bits = atoi(argv[++i]);
@@ -674,68 +694,219 @@ int main(int argc, char** argv) {
             fprintf(stderr, "Error: GPU-resident Metal engine only supports --fwht 64 or --fwht 0 (got %d).\n", fwht_block);
             return 1;
         }
-        GGUFModel m;
-        if (!m.load_header(gguf_path)) { fprintf(stderr, "Failed to load GGUF: %s\n", gguf_path.c_str()); return 1; }
         uint32_t ubits = (bits == 2) ? 2u : ((bits == 3) ? 3u : 4u);
         float bpw = (ubits == 4) ? 4.625f : ((ubits == 3) ? 3.625f : 2.625f);
         uint32_t fw = (uint32_t)fwht_block;
         uint64_t sm = (fw == 64u) ? DIPOLAR_FWHT64_SIGN_MASK : 0ULL;
         uint32_t slo = (uint32_t)(sm & 0xFFFFFFFFu), shi = (uint32_t)(sm >> 32u);
-        bool is_neox = (m.arch == "qwen2" || m.arch == "qwen3");
 
         MetalEngine mtl; mtl.init(metal_path);
         if (!serve_stdio)
             printf("[Metal 1-Submit] Apple Silicon GPU: %s | Dense E8 %u-bit (%.3f bpw, FWHT-%u, 0 B LUT)\n",
                    mtl.gpu_name.c_str(), ubits, bpw, fw);
 
+        GGUFModel m;
         ByteBPE bpe;
-        auto tok_embd = m.load_tensor_fp32("token_embd.weight");
-        auto out_norm = m.load_tensor_fp32("output_norm.weight");
-        id<MTLBuffer> d_out_norm = mtl.upload_f32(out_norm);
-        int D = m.dim, H = m.hidden_dim, hd = D / m.n_heads, kv_dim = m.n_kv_heads * hd;
+        std::vector<LayerWeights> lw;
+        id<MTLBuffer> d_out_norm = nil, d_tok_embd_fp16 = nil;
+        MetalE8Matrix lm_head;
+        bool is_neox = true;
+        int D = 0, H = 0, hd = 0, kv_dim = 0;
 
-        std::vector<LayerWeights> lw(m.n_layers);
+        struct stat gguf_st{};
+        uint64_t gguf_size = (stat(gguf_path.c_str(), &gguf_st) == 0) ? (uint64_t)gguf_st.st_size : 0ull;
+        std::string cache_path = dipolar_cache::default_cache_path(gguf_path, ubits, fw);
+
+        void* mmap_base = nullptr;
+        size_t mmap_len = 0;
+        bool loaded_from_cache = false;
         auto t_pack0 = std::chrono::high_resolution_clock::now();
-        for (int l = 0; l < m.n_layers; ++l) {
-            std::string p = "blk." + std::to_string(l) + ".";
-            lw[l].attn_norm = mtl.upload_f32(m.load_tensor_fp32(p + "attn_norm.weight"));
-            lw[l].ffn_norm  = mtl.upload_f32(m.load_tensor_fp32(p + "ffn_norm.weight"));
-            if (m.tensors.count(p + "attn_q.bias")) {
-                auto qb = m.load_tensor_fp32(p + "attn_q.bias");
-                auto kb = m.load_tensor_fp32(p + "attn_k.bias");
-                auto vb = m.load_tensor_fp32(p + "attn_v.bias");
-                std::vector<float> qkv;
-                qkv.reserve((size_t)D + 2u * kv_dim);
-                qkv.insert(qkv.end(), qb.begin(), qb.end());
-                qkv.insert(qkv.end(), kb.begin(), kb.end());
-                qkv.insert(qkv.end(), vb.begin(), vb.end());
-                lw[l].qkv_bias = mtl.upload_f32(qkv);
-                lw[l].has_bias = true;
+
+        if (!no_cache && !pack_only) {
+            int fd = open(cache_path.c_str(), O_RDONLY);
+            if (fd >= 0) {
+                struct stat cst{};
+                if (fstat(fd, &cst) == 0 && cst.st_size > (off_t)sizeof(dipolar_cache::E8BinHeader)) {
+                    void* ptr = mmap(nullptr, (size_t)cst.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+                    if (ptr != MAP_FAILED) {
+                        const auto* hdr = (const dipolar_cache::E8BinHeader*)ptr;
+                        if (hdr->magic == dipolar_cache::E8BIN_MAGIC &&
+                            hdr->version == dipolar_cache::E8BIN_VERSION &&
+                            hdr->bits == ubits && hdr->fwht_block == fw &&
+                            (gguf_size == 0ull || hdr->source_gguf_size == gguf_size)) {
+                            mmap_base = ptr;
+                            mmap_len = (size_t)cst.st_size;
+                            m.n_layers = (int)hdr->n_layers; m.dim = (int)hdr->dim; m.hidden_dim = (int)hdr->hidden_dim;
+                            m.n_heads = (int)hdr->n_heads; m.n_kv_heads = (int)hdr->n_kv_heads;
+                            m.vocab_size = (int)hdr->vocab_size; m.eos_token_id = hdr->eos_token_id;
+                            m.rope_theta = hdr->rope_theta; m.rms_eps = hdr->rms_eps;
+                            is_neox = (hdr->is_neox != 0u);
+                            D = m.dim; H = m.hidden_dim; hd = D / m.n_heads; kv_dim = m.n_kv_heads * hd;
+                            lw.resize(m.n_layers);
+
+                            const auto* ents = (const dipolar_cache::E8BinEntry*)((const uint8_t*)ptr + sizeof(dipolar_cache::E8BinHeader));
+                            auto set_mat = [&](MetalE8Matrix& mat, uint32_t M_r, uint32_t K_c, id<MTLBuffer> buf, int sub) {
+                                mat.M = M_r; mat.K = K_c; mat.bits = ubits; mat.fwht_block = fw; mat.sign_mask = sm;
+                                if (sub == 0) mat.data = buf; else if (sub == 1) mat.meta = buf; else mat.coset = buf;
+                            };
+                            for (uint32_t ei = 0; ei < hdr->entry_count; ++ei) {
+                                const auto& e = ents[ei];
+                                const uint8_t* ep = (const uint8_t*)ptr + e.offset;
+                                if (e.kind == dipolar_cache::TK_VOCAB_BLOB) {
+                                    std::vector<std::pair<std::string, int>> merges;
+                                    dipolar_cache::decode_vocab_blob(ep, (size_t)e.nbytes, m.vocab, merges);
+                                    for (size_t vi = 0; vi < m.vocab.size(); ++vi) m.token_to_id[m.vocab[vi]] = (int)vi;
+                                    m.merge_rank.reserve(merges.size());
+                                    for (const auto& kv : merges) m.merge_rank[kv.first] = kv.second;
+                                } else if (e.kind == dipolar_cache::TK_TOK_EMBD_F16) {
+                                    d_tok_embd_fp16 = mtl.wrap_nocopy(ep, e.nbytes);
+                                } else if (e.kind == dipolar_cache::TK_OUT_NORM_F32) {
+                                    d_out_norm = mtl.wrap_nocopy(ep, e.nbytes);
+                                } else if (e.kind >= dipolar_cache::TK_LM_DATA && e.kind <= dipolar_cache::TK_LM_COSET) {
+                                    set_mat(lm_head, (uint32_t)m.vocab_size, (uint32_t)D, mtl.wrap_nocopy(ep, e.nbytes), (int)(e.kind - dipolar_cache::TK_LM_DATA));
+                                } else if (e.layer >= 0 && e.layer < m.n_layers) {
+                                    auto& L = lw[e.layer];
+                                    id<MTLBuffer> b = mtl.wrap_nocopy(ep, e.nbytes);
+                                    if (e.kind == dipolar_cache::TK_ATTN_NORM) L.attn_norm = b;
+                                    else if (e.kind == dipolar_cache::TK_FFN_NORM) L.ffn_norm = b;
+                                    else if (e.kind == dipolar_cache::TK_QKV_BIAS) { L.qkv_bias = b; L.has_bias = true; }
+                                    else if (e.kind <= dipolar_cache::TK_WQ_COSET) set_mat(L.wq, D, D, b, (int)(e.kind - dipolar_cache::TK_WQ_DATA));
+                                    else if (e.kind <= dipolar_cache::TK_WK_COSET) set_mat(L.wk, kv_dim, D, b, (int)(e.kind - dipolar_cache::TK_WK_DATA));
+                                    else if (e.kind <= dipolar_cache::TK_WV_COSET) set_mat(L.wv, kv_dim, D, b, (int)(e.kind - dipolar_cache::TK_WV_DATA));
+                                    else if (e.kind <= dipolar_cache::TK_WO_COSET) set_mat(L.wo, D, D, b, (int)(e.kind - dipolar_cache::TK_WO_DATA));
+                                    else if (e.kind <= dipolar_cache::TK_WG_COSET) set_mat(L.wgate, H, D, b, (int)(e.kind - dipolar_cache::TK_WG_DATA));
+                                    else if (e.kind <= dipolar_cache::TK_WU_COSET) set_mat(L.wup, H, D, b, (int)(e.kind - dipolar_cache::TK_WU_DATA));
+                                    else if (e.kind <= dipolar_cache::TK_WD_COSET) set_mat(L.wdown, D, H, b, (int)(e.kind - dipolar_cache::TK_WD_DATA));
+                                }
+                            }
+                            loaded_from_cache = (d_tok_embd_fp16 != nil && d_out_norm != nil && lm_head.data != nil);
+                        }
+                        if (!loaded_from_cache) munmap(ptr, (size_t)cst.st_size);
+                    }
+                }
+                close(fd);
             }
-            lw[l].wq    = mtl.upload(pack_dense_e8(m.load_tensor_fp32(p + "attn_q.weight").data(), D, D, ubits, fw, sm));
-            lw[l].wk    = mtl.upload(pack_dense_e8(m.load_tensor_fp32(p + "attn_k.weight").data(), kv_dim, D, ubits, fw, sm));
-            lw[l].wv    = mtl.upload(pack_dense_e8(m.load_tensor_fp32(p + "attn_v.weight").data(), kv_dim, D, ubits, fw, sm));
-            lw[l].wo    = mtl.upload(pack_dense_e8(m.load_tensor_fp32(p + "attn_output.weight").data(), D, D, ubits, fw, sm));
-            lw[l].wgate = mtl.upload(pack_dense_e8(m.load_tensor_fp32(p + "ffn_gate.weight").data(), H, D, ubits, fw, sm));
-            lw[l].wup   = mtl.upload(pack_dense_e8(m.load_tensor_fp32(p + "ffn_up.weight").data(), H, D, ubits, fw, sm));
-            lw[l].wdown = mtl.upload(pack_dense_e8(m.load_tensor_fp32(p + "ffn_down.weight").data(), D, H, ubits, fw, sm));
         }
-        // Pack tied or explicit LM-head onto Metal GPU (eliminates single-core CPU 544 MB scan!)
-        std::vector<float> lm_w = m.tensors.count("output.weight") ? m.load_tensor_fp32("output.weight") : tok_embd;
-        MetalE8Matrix lm_head = mtl.upload(pack_dense_e8(lm_w.data(), (uint32_t)m.vocab_size, (uint32_t)D, ubits, fw, sm));
-        lm_w.clear(); lm_w.shrink_to_fit();
-        // v1.3.0: Compress host token embedding lookup table to FP16 (cuts host RSS in half!)
-        std::vector<uint16_t> tok_embd_fp16(tok_embd.size());
-        for (size_t i = 0; i < tok_embd.size(); ++i) tok_embd_fp16[i] = fp32_to_fp16(tok_embd[i]);
-        tok_embd.clear(); tok_embd.shrink_to_fit();
+
+        if (!loaded_from_cache) {
+            if (!m.load_header(gguf_path)) { fprintf(stderr, "Failed to load GGUF: %s\n", gguf_path.c_str()); return 1; }
+            is_neox = (m.arch == "qwen2" || m.arch == "qwen3");
+            D = m.dim; H = m.hidden_dim; hd = D / m.n_heads; kv_dim = m.n_kv_heads * hd;
+
+            auto tok_embd = m.load_tensor_fp32("token_embd.weight");
+            auto out_norm = m.load_tensor_fp32("output_norm.weight");
+            if (!pack_only) d_out_norm = mtl.upload_f32(out_norm);
+
+            // Prepare optional .e8bin cache storage while packing
+            struct HeldLayer {
+                std::vector<float> an, fn, qkv;
+                PackedE8Matrix wq, wk, wv, wo, wg, wu, wd;
+            };
+            std::vector<HeldLayer> held(!no_cache ? m.n_layers : 0);
+            lw.resize(m.n_layers);
+
+            for (int l = 0; l < m.n_layers; ++l) {
+                std::string p = "blk." + std::to_string(l) + ".";
+                auto an = m.load_tensor_fp32(p + "attn_norm.weight");
+                auto fn = m.load_tensor_fp32(p + "ffn_norm.weight");
+                std::vector<float> qkv;
+                bool hb = false;
+                if (m.tensors.count(p + "attn_q.bias")) {
+                    auto qb = m.load_tensor_fp32(p + "attn_q.bias");
+                    auto kb = m.load_tensor_fp32(p + "attn_k.bias");
+                    auto vb = m.load_tensor_fp32(p + "attn_v.bias");
+                    qkv.reserve((size_t)D + 2u * kv_dim);
+                    qkv.insert(qkv.end(), qb.begin(), qb.end());
+                    qkv.insert(qkv.end(), kb.begin(), kb.end());
+                    qkv.insert(qkv.end(), vb.begin(), vb.end());
+                    hb = true;
+                }
+                auto pq = pack_dense_e8(m.load_tensor_fp32(p + "attn_q.weight").data(), D, D, ubits, fw, sm);
+                auto pk = pack_dense_e8(m.load_tensor_fp32(p + "attn_k.weight").data(), kv_dim, D, ubits, fw, sm);
+                auto pv = pack_dense_e8(m.load_tensor_fp32(p + "attn_v.weight").data(), kv_dim, D, ubits, fw, sm);
+                auto po = pack_dense_e8(m.load_tensor_fp32(p + "attn_output.weight").data(), D, D, ubits, fw, sm);
+                auto pg = pack_dense_e8(m.load_tensor_fp32(p + "ffn_gate.weight").data(), H, D, ubits, fw, sm);
+                auto pu = pack_dense_e8(m.load_tensor_fp32(p + "ffn_up.weight").data(), H, D, ubits, fw, sm);
+                auto pd = pack_dense_e8(m.load_tensor_fp32(p + "ffn_down.weight").data(), D, H, ubits, fw, sm);
+
+                if (!pack_only) {
+                    lw[l].attn_norm = mtl.upload_f32(an);
+                    lw[l].ffn_norm  = mtl.upload_f32(fn);
+                    if (hb) { lw[l].qkv_bias = mtl.upload_f32(qkv); lw[l].has_bias = true; }
+                    lw[l].wq = mtl.upload(pq); lw[l].wk = mtl.upload(pk); lw[l].wv = mtl.upload(pv);
+                    lw[l].wo = mtl.upload(po); lw[l].wgate = mtl.upload(pg); lw[l].wup = mtl.upload(pu); lw[l].wdown = mtl.upload(pd);
+                }
+                if (!no_cache) {
+                    held[l] = {std::move(an), std::move(fn), std::move(qkv),
+                               std::move(pq), std::move(pk), std::move(pv), std::move(po), std::move(pg), std::move(pu), std::move(pd)};
+                }
+            }
+
+            std::vector<float> lm_w = m.tensors.count("output.weight") ? m.load_tensor_fp32("output.weight") : tok_embd;
+            auto plm = pack_dense_e8(lm_w.data(), (uint32_t)m.vocab_size, (uint32_t)D, ubits, fw, sm);
+            lm_w.clear(); lm_w.shrink_to_fit();
+            if (!pack_only) lm_head = mtl.upload(plm);
+
+            std::vector<uint16_t> tok_embd_fp16(tok_embd.size());
+            for (size_t i = 0; i < tok_embd.size(); ++i) tok_embd_fp16[i] = fp32_to_fp16(tok_embd[i]);
+            tok_embd.clear(); tok_embd.shrink_to_fit();
+            if (!pack_only) {
+                mtl.total_vram_bytes += tok_embd_fp16.size() * 2;
+                d_tok_embd_fp16 = [mtl.dev newBufferWithBytes:tok_embd_fp16.data()
+                                                       length:tok_embd_fp16.size() * 2
+                                                      options:MTLResourceStorageModeShared];
+            }
+
+            if (!no_cache) {
+                std::vector<std::pair<std::string, int>> merges(m.merge_rank.begin(), m.merge_rank.end());
+                auto vblob = dipolar_cache::encode_vocab_blob(m.vocab, merges);
+                dipolar_cache::E8BinHeader hdr{};
+                hdr.bits = ubits; hdr.fwht_block = fw;
+                hdr.n_layers = (uint32_t)m.n_layers; hdr.dim = (uint32_t)D; hdr.hidden_dim = (uint32_t)H;
+                hdr.n_heads = (uint32_t)m.n_heads; hdr.n_kv_heads = (uint32_t)m.n_kv_heads;
+                hdr.vocab_size = (uint32_t)m.vocab_size; hdr.eos_token_id = m.eos_token_id;
+                hdr.is_neox = is_neox ? 1u : 0u; hdr.rope_theta = m.rope_theta; hdr.rms_eps = m.rms_eps;
+                hdr.source_gguf_size = gguf_size;
+
+                std::vector<dipolar_cache::CacheWriteBlob> blobs;
+                blobs.push_back({dipolar_cache::TK_VOCAB_BLOB, -1, vblob.data(), vblob.size()});
+                blobs.push_back({dipolar_cache::TK_TOK_EMBD_F16, -1, tok_embd_fp16.data(), tok_embd_fp16.size() * 2});
+                blobs.push_back({dipolar_cache::TK_OUT_NORM_F32, -1, out_norm.data(), out_norm.size() * 4});
+                blobs.push_back({dipolar_cache::TK_LM_DATA, -1, plm.data.data(), plm.data.size() * 4});
+                blobs.push_back({dipolar_cache::TK_LM_META, -1, plm.meta.data(), plm.meta.size() * 4});
+                blobs.push_back({dipolar_cache::TK_LM_COSET, -1, plm.coset.data(), plm.coset.size() * 4});
+                auto push_mat = [&](int li, uint32_t k0, const PackedE8Matrix& pm) {
+                    blobs.push_back({k0, li, pm.data.data(), pm.data.size() * 4});
+                    blobs.push_back({k0 + 1u, li, pm.meta.data(), pm.meta.size() * 4});
+                    blobs.push_back({k0 + 2u, li, pm.coset.data(), pm.coset.size() * 4});
+                };
+                for (int l = 0; l < m.n_layers; ++l) {
+                    blobs.push_back({dipolar_cache::TK_ATTN_NORM, l, held[l].an.data(), held[l].an.size() * 4});
+                    blobs.push_back({dipolar_cache::TK_FFN_NORM,  l, held[l].fn.data(), held[l].fn.size() * 4});
+                    if (!held[l].qkv.empty())
+                        blobs.push_back({dipolar_cache::TK_QKV_BIAS, l, held[l].qkv.data(), held[l].qkv.size() * 4});
+                    push_mat(l, dipolar_cache::TK_WQ_DATA, held[l].wq);
+                    push_mat(l, dipolar_cache::TK_WK_DATA, held[l].wk);
+                    push_mat(l, dipolar_cache::TK_WV_DATA, held[l].wv);
+                    push_mat(l, dipolar_cache::TK_WO_DATA, held[l].wo);
+                    push_mat(l, dipolar_cache::TK_WG_DATA, held[l].wg);
+                    push_mat(l, dipolar_cache::TK_WU_DATA, held[l].wu);
+                    push_mat(l, dipolar_cache::TK_WD_DATA, held[l].wd);
+                }
+                if (dipolar_cache::write_e8bin(cache_path, hdr, blobs) && !serve_stdio) {
+                    printf("[Cache] Saved zero-copy .e8bin -> %s\n", cache_path.c_str());
+                }
+            }
+            if (pack_only) return 0;
+        }
 
         double pack_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t_pack0).count();
         int max_seq = std::max(ctx_len, max_tokens + 256);
         int kv_half = kv_dim >> 1;
         if (!serve_stdio)
-            printf("[Unified RAM] All %d layers + GPU E8 LM-head packed in %.2fs | Packed E8 GPU: %.2f MiB | FP16 Host Embd: %.1f MiB | FP16 KV Ctx: %d (0 B LUT)\n",
-                   m.n_layers, pack_s, (double)mtl.total_vram_bytes / (1024.0 * 1024.0),
-                   (double)tok_embd_fp16.size() * 2.0 / (1024.0 * 1024.0), max_seq);
+            printf("[Unified RAM] %s in %.2fs | Total Mapped E8+FP16 Embd: %.2f MiB | FP16 KV Ctx: %d (0 B LUT)\n",
+                   loaded_from_cache ? "Zero-Copy mmap (.e8bin)" : "Packed from GGUF",
+                   pack_s, (double)mtl.total_vram_bytes / (1024.0 * 1024.0), max_seq);
 
         // 100% GPU-Resident scratch + FP16 KV-cache buffers in Apple Silicon Unified Memory
         id<MTLBuffer> d_x       = mtl.alloc_bytes((size_t)D * 4);
@@ -788,14 +959,16 @@ int main(int argc, char** argv) {
 
         auto forward_1submit = [&](int tok_id, int pos, bool need_argmax, bool export_top256 = false) -> int {
             @autoreleasepool {
-                float* xd = (float*)d_x.contents;
-                const uint16_t* emb = tok_embd_fp16.data() + (size_t)tok_id * D;
-                for (int i = 0; i < D; ++i) xd[i] = fp16_to_fp32(emb[i]);
                 uint32_t* out_u32 = (uint32_t*)d_out_u32.contents;
                 out_u32[0] = 0u; out_u32[1] = 0u;
 
                 id<MTLCommandBuffer> cb = [mtl.queue commandBuffer];
                 id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+
+                // op=8: Zero-copy GPU FP16 embedding lookup directly from mmap'd Unified Memory!
+                mtl.encode_ops(enc, d_tok_embd_fp16, d_x, d_dummy, d_dummy, d_dummy, d_dummy, d_out_u32,
+                               MetalOpsPush{8u, (uint32_t)D, (uint32_t)tok_id, 0u, 0u, 0.0f, 0u, 0u},
+                               ((uint32_t)D + 255u) / 256u);
 
                 for (int l = 0; l < m.n_layers; ++l) {
                     const auto& L = lw[l];
@@ -968,6 +1141,7 @@ int main(int argc, char** argv) {
             printf("\n[Prompt] %s\n", prompt.c_str());
             run_turn(prompt);
         }
+        if (mmap_base) munmap(mmap_base, mmap_len);
     }
     return 0;
 }

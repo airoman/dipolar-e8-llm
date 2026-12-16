@@ -271,13 +271,14 @@ int main(int argc, char** argv) {
     std::string prompt = "Explain in two clear sentences how Vulkan compute lets integrated GPUs run local LLMs.";
     int gpu = 0, bits = 4, fwht = 64, max_toks = 128, ctx_len = 4096;
     float temp = 0.0f, top_p = 0.95f, repeat_penalty = 1.0f;
-    bool selftest = false, gpu_selftest = false, interactive = false, serve_stdio = false;
+    bool selftest = false, gpu_selftest = false, interactive = false, serve_stdio = false, use_cache = true;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--selftest") selftest = true;
         else if (a == "--gpu-selftest") gpu_selftest = true;
         else if (a == "--interactive" || a == "-i") interactive = true;
         else if (a == "--serve-stdio") serve_stdio = true;
+        else if (a == "--no-cache") use_cache = false;
         else if (a == "--gguf" && i + 1 < argc) gguf = argv[++i];
         else if (a == "--gemv-spv" && i + 1 < argc) gemv_spv = argv[++i];
         else if (a == "--ops-spv" && i + 1 < argc) ops_spv = argv[++i];
@@ -299,7 +300,7 @@ int main(int argc, char** argv) {
     }
     dipolar::GpuResidentEngine eng;
     auto t0 = std::chrono::high_resolution_clock::now();
-    if (!eng.init(gpu, read_spv(gemv_spv), read_spv(ops_spv), gguf, (uint32_t)bits, (uint32_t)fwht, (uint32_t)ctx_len)) {
+    if (!eng.init(gpu, read_spv(gemv_spv), read_spv(ops_spv), gguf, (uint32_t)bits, (uint32_t)fwht, (uint32_t)ctx_len, use_cache)) {
         fprintf(stderr, "Init failed!\n"); return 1;
     }
     double load_s = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
@@ -328,8 +329,9 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    printf("[Scenario B — 1-Submit/Token GPU-Resident] GPU [%d]: %s | %d-bit E8 + FWHT-%d | VRAM: %.2f MiB (FP16 KV, FP16 host embd, 0 B LUT) | Ctx: %d | Loaded in %.2fs\n",
-           gpu, eng.gpu_name.c_str(), bits, fwht, (double)eng.total_vram_bytes / (1024.0 * 1024.0), ctx_len, load_s);
+    printf("[Scenario B — 1-Submit/Token GPU-Resident] GPU [%d]: %s | %d-bit E8 + FWHT-%d | VRAM: %.2f MiB (FP16 KV, FP16 host embd, 0 B LUT) | Ctx: %d | %s in %.2fs\n",
+           gpu, eng.gpu_name.c_str(), bits, fwht, (double)eng.total_vram_bytes / (1024.0 * 1024.0), ctx_len,
+           eng.loaded_from_cache ? "Fast-loaded (.e8bin)" : "Packed+cached (.e8bin)", load_s);
 
     auto run_turn = [&](const std::string& msg) {
         printf("[Response] "); fflush(stdout);
